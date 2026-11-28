@@ -5,6 +5,8 @@ namespace Sim.Model.Objects;
 
 internal class Obstacle : SimObject
 {
+    public override bool BlocksPath => true;
+
     public Obstacle(int id) : base(id, GenSize())
     {
     }

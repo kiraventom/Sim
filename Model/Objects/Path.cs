@@ -26,6 +26,12 @@ public class Path
         TargetNode = Points.Last;
     }
 
+    /// <summary>
+    /// Цель движения — первый узел после старта. Без этого житель шёл бы напрямую
+    /// в конец пути (сквозь стены), потому что TargetNode по умолчанию — последний узел.
+    /// </summary>
+    internal void AimAtFirstNode() => TargetNode = StartNode.Next ?? EndNode;
+
     public void UpdateTarget(Point currentPos)
     {
         if (CMP.Equals(currentPos, TargetPoint))

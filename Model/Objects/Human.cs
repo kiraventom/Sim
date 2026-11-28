@@ -23,7 +23,7 @@ internal class WanderTask(World world, Map map) : HumanTask(world, map)
         if (!human.IsOutside)
             human.Leave();
 
-        return _point ??= Map.RandomFreeRect(human.Size).Pos;
+        return _point ??= Map.RandomFreeRectForPath(human.Size).Pos;
     }
 }
 
@@ -81,6 +81,16 @@ internal class Plan
         Map = map;
 
         RefillTasks();
+    }
+
+    /// <summary>Выбрасывает текущую (недостижимую) задачу из плана.</summary>
+    public void DropTask()
+    {
+        if (_tasks.Count > 0)
+            _tasks.Dequeue();
+
+        if (_tasks.Count == 0)
+            RefillTasks();
     }
 
     public HumanTask GetTask(Human human)
@@ -189,4 +199,6 @@ internal class Human : Movable
         var task = Plan.GetTask(this);
         return task.GetTargetPoint(this);
     }
+
+    protected override void OnPathBuildFailed() => Plan.DropTask();
 }

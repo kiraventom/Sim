@@ -14,6 +14,7 @@ internal class World
         Logger = logger;
         Map = map;
         Map.HasCollision = id => _objects.TryGetValue(id, out var obj) && obj.HasCollision;
+        Map.BlocksPath = id => _objects.TryGetValue(id, out var obj) && obj.BlocksPath;
     }
 
     public ILogger<World> Logger { get; }

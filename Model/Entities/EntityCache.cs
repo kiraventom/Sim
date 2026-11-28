@@ -8,6 +8,9 @@ internal class EntityCache
 
     private readonly object _locker = new();
 
+    /// <summary>Растёт на каждом обновлении снапшота; по нему рендер понимает, нужен ли новый кадр.</summary>
+    public long Version { get; private set; }
+
     public EntityCache(World world, EntityBuilder entBuilder)
     {
         world.AfterTick += UpdateCache;
@@ -29,6 +32,7 @@ internal class EntityCache
         lock (_locker)
         {
             (_frontBuffer, _backBuffer) = (_backBuffer, _frontBuffer);
+            ++Version;
         }
     }
 }
