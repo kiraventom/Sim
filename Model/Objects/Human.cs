@@ -83,6 +83,16 @@ internal class Plan
         RefillTasks();
     }
 
+    /// <summary>Выбрасывает текущую (недостижимую) задачу из плана.</summary>
+    public void DropTask()
+    {
+        if (_tasks.Count > 0)
+            _tasks.Dequeue();
+
+        if (_tasks.Count == 0)
+            RefillTasks();
+    }
+
     public HumanTask GetTask(Human human)
     {
         var task = _tasks.Peek();
@@ -189,4 +199,6 @@ internal class Human : Movable
         var task = Plan.GetTask(this);
         return task.GetTargetPoint(this);
     }
+
+    protected override void OnPathBuildFailed() => Plan.DropTask();
 }

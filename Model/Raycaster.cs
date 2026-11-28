@@ -1,25 +1,25 @@
 using Microsoft.Extensions.Logging;
 using Sim.Geometry;
-using Sim.Model.Objects;
 using System;
-using System.Collections.Generic;
 
 namespace Sim.Model;
 
 internal class Raycaster
 {
-    public const double STEP = 0.0001;
+    /// <summary>Направление считается «нулевым» по оси, если косинус меньше этого.</summary>
+    private const double AXIS_EPSILON = 1e-12;
+
+    /// <summary>
+    /// Попадания ближе этого не считаем: путь часто начинается ровно в углу обойдённого
+    /// препятствия, иначе луч «задевает» его на нулевой дистанции и обход зацикливается.
+    /// </summary>
+    private const double MIN_HIT_DISTANCE = 1e-9;
 
     private ILogger<Raycaster> Logger { get; }
     private World World { get; }
     private Map Map { get; }
     private int Id { get; }
     private Size Size { get; }
-
-    private Rect CurrentRect { get; set; }
-
-    private RectI? _grid;
-    private IEnumerable<Area> _areas;
 
     public Raycaster(ILogger<Raycaster> logger, World world, Map map, int movableId)
     {
@@ -30,6 +30,12 @@ internal class Raycaster
         Size = map[Id].Size;
     }
 
+    /// <summary>
+    /// Пересечение пути подвижного объекта с блокерами: точный луч против прямоугольников,
+    /// расширенных на половину размера объекта (Minkowski). Раньше здесь был проход шагом
+    /// 1e-4 по всей длине луча — ~5000 итераций на каст, причём точка входа всё равно не
+    /// считалась (прямоугольник не успевал войти в препятствие на углах).
+    /// </summary>
     public RaycastResult Cast(Point start, Point target)
     {
         var ray = target - start;
@@ -38,103 +44,90 @@ internal class Raycaster
         if (rayLength == 0)
             return RaycastResult.NO_HITS;
 
-        var dir = ray.Normalize();
-        double dist = 0;
+        var direction = ray.Normalize();
+        var halfWidth = Size.Width / 2;
+        var halfHeight = Size.Height / 2;
 
-        CurrentRect = new Rect(start, Size);
+        var nearestDist = rayLength;
+        var nearestHit = RaycastHit.INVALID;
 
-        while (dist < rayLength)
+        foreach (var (id, rect) in Map.Rects)
         {
-            var moveDist = Math.Min(STEP, rayLength - dist);
-            CurrentRect = CurrentRect.Offset(dir * moveDist);
-            dist += moveDist;
+            if (id == Id)
+                continue;
 
-            if (!CurrentRect.Pos.IsOnMap())
-                break;
+            if (!World.Objects.TryGetValue(id, out var obj) || !obj.BlocksPath)
+                continue;
 
-            if (RegisterHit(out var hit))
-                return new RaycastResult(hit);
+            if (!TryCastToRect(start, direction, rect, halfWidth, halfHeight, out var dist, out var enter))
+                continue;
+
+            if (dist <= MIN_HIT_DISTANCE || dist >= nearestDist)
+                continue;
+
+            nearestDist = dist;
+            nearestHit = new RaycastHit(id, enter);
         }
 
-        return RaycastResult.NO_HITS;
+        if (nearestHit.IsInvalid())
+        {
+            Logger.LogTrace("Movable {Id} has no hits on {Start}->{Target}", Id, start, target);
+            return RaycastResult.NO_HITS;
+        }
+
+        return new RaycastResult(nearestHit);
     }
 
-    private bool RegisterHit(out RaycastHit hit)
+    private static bool TryCastToRect(Point origin, Point direction, Rect rect, double halfWidth, double halfHeight, out double dist, out Point enter)
     {
-        var grid = Map.GetAreaGrid(CurrentRect);
-        if (grid != _grid)
+        var left = rect.Left - halfWidth;
+        var right = rect.Right + halfWidth;
+        var top = rect.Top - halfHeight;
+        var bottom = rect.Bottom + halfHeight;
+
+        var enterDist = 0.0;
+        var exitDist = double.MaxValue;
+
+        if (!Slab(origin.X, direction.X, left, right, ref enterDist, ref exitDist))
         {
-            _grid = grid;
-            _areas = Map.GetAreasByGrid(grid);
+            dist = 0;
+            enter = Point.INVALID;
+            return false;
         }
 
-        foreach (var area in _areas)
+        if (!Slab(origin.Y, direction.Y, top, bottom, ref enterDist, ref exitDist))
         {
-            foreach (var id in area.ObjectIds)
-            {
-                if (id == Id)
-                    continue;
-
-                if (!World.Objects[id].HasCollision)
-                    continue;
-
-                var objectRect = Map[id];
-                if (objectRect.Intersects(CurrentRect))
-                {
-                    var intersectionPoint = GetIntersectionPoint(objectRect, CurrentRect);
-                    if (intersectionPoint.IsInvalid())
-                    {
-                        Logger.LogWarning("Failed to get intersection point for object {Obj}, movable {Mov}", objectRect, CurrentRect);
-                        continue;
-                    }
-
-                    hit = new RaycastHit(id, intersectionPoint);
-                    return true;
-                }
-            }
+            dist = 0;
+            enter = Point.INVALID;
+            return false;
         }
 
-        hit = RaycastHit.INVALID;
-        return false;
+        if (enterDist > exitDist || enterDist < 0)
+        {
+            dist = 0;
+            enter = Point.INVALID;
+            return false;
+        }
+
+        dist = enterDist;
+        enter = origin + direction * enterDist;
+        return true;
     }
 
-    private Point GetIntersectionPoint(Rect objectRect, Rect movableRect)
+    private static bool Slab(double origin, double direction, double min, double max, ref double enterDist, ref double exitDist)
     {
-        var topLeftHit = objectRect.Contains(movableRect.TopLeft);
-        var topRightHit = objectRect.Contains(movableRect.TopRight);
-        var bottomRightHit = objectRect.Contains(movableRect.BottomRight);
-        var bottomLeftHit = objectRect.Contains(movableRect.BottomLeft);
+        if (Math.Abs(direction) < AXIS_EPSILON)
+            return origin >= min && origin <= max;
 
-        var topHit = topLeftHit && topRightHit;
-        var bottomHit = bottomLeftHit && bottomRightHit;
-        var leftHit = topLeftHit && bottomLeftHit;
-        var rightHit = topRightHit && bottomRightHit;
+        var near = (min - origin) / direction;
+        var far = (max - origin) / direction;
 
-        if (topHit)
-            return new Point(movableRect.Center.X, objectRect.Bottom);
+        if (near > far)
+            (near, far) = (far, near);
 
-        if (bottomHit)
-            return new Point(movableRect.Center.X, objectRect.Top);
+        enterDist = Math.Max(enterDist, near);
+        exitDist = Math.Min(exitDist, far);
 
-        if (leftHit)
-            return new Point(objectRect.Right, movableRect.Center.Y);
-
-        if (rightHit)
-            return new Point(objectRect.Left, movableRect.Center.Y);
-
-        if (topLeftHit)
-            return objectRect.BottomRight;
-
-        if (topRightHit)
-            return objectRect.BottomLeft;
-
-        if (bottomLeftHit)
-            return objectRect.TopRight;
-
-        if (bottomRightHit)
-            return objectRect.TopLeft;
-
-        return Point.INVALID;
+        return enterDist <= exitDist;
     }
 }
-

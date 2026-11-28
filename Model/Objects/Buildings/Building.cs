@@ -7,6 +7,8 @@ internal abstract class Building : SimObject
 {
     private readonly List<Human> Occupants = [];
 
+    public override bool BlocksPath => true;
+
     protected Building(int id, Size size) : base(id, size)
     {
     }
