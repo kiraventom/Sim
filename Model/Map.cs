@@ -16,6 +16,9 @@ internal class Map
 
     public Func<int, bool> HasCollision { get; set; } = _ => true;
 
+    /// <summary>Блокирует ли объект путь (стены). Заполняется из World.</summary>
+    public Func<int, bool> BlocksPath { get; set; } = _ => false;
+
     public Rect this[int id] => Rects.TryGetValue(id, out var rect) ? rect : Rect.INVALID;
 
     public Map(ILogger<Map> logger)
@@ -128,6 +131,24 @@ internal class Map
                 yield return _areas[r, c];
             }
         }
+    }
+
+    /// <summary>Свободно ли место для пути: учитываются только блокеры, подвижные не мешают.</summary>
+    internal bool CanPlaceForPath(RectI grid, Rect rect)
+    {
+        foreach (var area in GetAreasByGrid(grid))
+        {
+            foreach (var existingId in area.ObjectIds)
+            {
+                if (!BlocksPath(existingId))
+                    continue;
+
+                if (_rects[existingId].Intersects(rect))
+                    return false;
+            }
+        }
+
+        return true;
     }
 
     internal bool CanPlace(RectI grid, Rect rect, int? id = null)

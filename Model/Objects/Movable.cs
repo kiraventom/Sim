@@ -6,7 +6,12 @@ namespace Sim.Model.Objects;
 internal abstract class Movable : SimObject
 {
     /// <summary>Сколько раз пробуем построить путь за тик, прежде чем оставить объект на месте.</summary>
-    private const int MAX_PATH_BUILD_ATTEMPTS = 5;
+    private const int MAX_PATH_BUILD_ATTEMPTS = 1;
+
+    /// <summary>Пауза в тиках после неудачи: зажатому в углу не надо пересобирать путь 60 раз в секунду.</summary>
+    private const int FAILED_PATH_COOLDOWN = 10;
+
+    private int PathCooldown;
 
     private PathBuilder PathBuilder { get; }
     private RaycasterFactory RaycasterFactory { get; }
@@ -54,6 +59,12 @@ internal abstract class Movable : SimObject
 
     private void UpdatePath(Point pos)
     {
+        if (PathCooldown > 0)
+        {
+            --PathCooldown;
+            return;
+        }
+
         Path?.UpdateTarget(pos);
 
         if (Path is { IsCovered: false })
@@ -74,6 +85,7 @@ internal abstract class Movable : SimObject
                 return;
             }
 
+            PathCooldown = FAILED_PATH_COOLDOWN;
             OnPathBuildFailed();
         }
     }

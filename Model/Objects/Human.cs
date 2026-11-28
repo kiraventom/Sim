@@ -23,7 +23,7 @@ internal class WanderTask(World world, Map map) : HumanTask(world, map)
         if (!human.IsOutside)
             human.Leave();
 
-        return _point ??= Map.RandomFreeRect(human.Size).Pos;
+        return _point ??= Map.RandomFreeRectForPath(human.Size).Pos;
     }
 }
 

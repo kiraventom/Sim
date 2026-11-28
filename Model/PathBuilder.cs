@@ -12,10 +12,16 @@ internal class PathBuilder(ILogger<PathBuilder> logger, Map map, RaycasterFactor
     private const double EVADE_DISTANCE_MODIFIER = 2.0;
 
     /// <summary>Предел рекурсии дробления луча — защита от бесконечного обхода одного угла.</summary>
-    private const int MAX_SPLIT_DEPTH = 16;
+    private const int MAX_SPLIT_DEPTH = 32;
+
+    /// <summary>Сколько узлов просматриваем при слиянии пути (с конца): дальше дороже, чем полезнее.</summary>
+    private const int MAX_MERGE_CANDIDATES = 8;
 
     /// <summary>Во сколько раз «дороже» угол, расположенный с противоположной от цели стороны.</summary>
     private const double BACKTRACK_PENALTY = 2.0;
+
+    /// <summary>Сколько раз пробуем найти свободный угол, отходя всё дальше от стены.</summary>
+    private const int EVADE_PASSES = 3;
     private Size EvadeDist { get; } = movableSize * EVADE_DISTANCE_MODIFIER;
 
     public bool TryBuildPath(Point from, Point to, out Path path)
@@ -26,6 +32,7 @@ internal class PathBuilder(ILogger<PathBuilder> logger, Map map, RaycasterFactor
             return false;
 
         MergeLine(path);
+        path.AimAtFirstNode();
         return true;
     }
 
@@ -55,7 +62,7 @@ internal class PathBuilder(ILogger<PathBuilder> logger, Map map, RaycasterFactor
 
         if (point.IsInvalid())
         {
-            logger.LogError("Generated target point {Target} is not accessible by {Id}, path is probably broken!", point, movableId);
+            logger.LogDebug("Can't find evade point for movable {Id} near {Target}, task will be dropped", movableId, end.Value);
             return false;
         }
 
@@ -64,6 +71,18 @@ internal class PathBuilder(ILogger<PathBuilder> logger, Map map, RaycasterFactor
         var hasBuiltEnd = SplitLine(path, newNode, end, depth + 1);
 
         return hasBuiltStart && hasBuiltEnd;
+    }
+
+    /// <summary>Держит точку обхода внутри карты: центр объекта не может выйти за границы.</summary>
+    private Point FitToMap(Point point)
+    {
+        var size = map[movableId].Size;
+        var halfWidth = size.Width / 2;
+        var halfHeight = size.Height / 2;
+
+        return new Point(
+            Math.Clamp(point.X, halfWidth, 1 - halfWidth),
+            Math.Clamp(point.Y, halfHeight, 1 - halfHeight));
     }
 
     /// <summary>Прямоугольник, расширенный на размер подвижного объекта.</summary>
@@ -91,9 +110,11 @@ internal class PathBuilder(ILogger<PathBuilder> logger, Map map, RaycasterFactor
     private LinkedListNode<Point> FindFarthestVisible(Path path, LinkedListNode<Point> node)
     {
         var candidate = path.EndNode;
+        var attempts = 0;
 
-        while (candidate is not null && candidate != node)
+        while (candidate is not null && candidate != node && attempts < MAX_MERGE_CANDIDATES)
         {
+            ++attempts;
             var raycaster = raycasterFactory.Build(movableId);
             if (!raycaster.Cast(node.Value, candidate.Value).HasHit())
                 return candidate;
@@ -110,7 +131,7 @@ internal class PathBuilder(ILogger<PathBuilder> logger, Map map, RaycasterFactor
         Rect.ClampToMap(ref targetRect);
 
         var grid = map.GetAreaGrid(targetRect);
-        return map.CanPlace(grid, targetRect, movableId);
+        return map.CanPlaceForPath(grid, targetRect);
     }
 
     /// <summary>
@@ -120,10 +141,25 @@ internal class PathBuilder(ILogger<PathBuilder> logger, Map map, RaycasterFactor
     /// </summary>
     private Point ChooseEvadePoint(Path path, Rect objectRect, Point start, Point end)
     {
-        var left = objectRect.Left - EvadeDist.Width;
-        var right = objectRect.Right + EvadeDist.Width;
-        var top = objectRect.Top - EvadeDist.Height;
-        var bottom = objectRect.Bottom + EvadeDist.Height;
+        // в плотной застройке угол у самой стены может быть занят соседним препятствием —
+        // тогда пробуем отойти дальше
+        for (int pass = 1; pass <= EVADE_PASSES; ++pass)
+        {
+            var point = ChooseEvadePoint(path, objectRect, start, end, EvadeDist * pass);
+
+            if (!point.IsInvalid())
+                return point;
+        }
+
+        return Point.INVALID;
+    }
+
+    private Point ChooseEvadePoint(Path path, Rect objectRect, Point start, Point end, Size distance)
+    {
+        var left = objectRect.Left - distance.Width;
+        var right = objectRect.Right + distance.Width;
+        var top = objectRect.Top - distance.Height;
+        var bottom = objectRect.Bottom + distance.Height;
         var center = objectRect.Center;
 
         var bestPoint = Point.INVALID;
@@ -139,7 +175,10 @@ internal class PathBuilder(ILogger<PathBuilder> logger, Map map, RaycasterFactor
                 _ => new Point(right, bottom),
             };
 
-            if (IsPointInPath(path, corner) || !CheckPoint(corner))
+            // угол может торчать за карту — тогда житель до него никогда не дойдёт и застрянет
+            corner = FitToMap(corner);
+
+            if (corner == bestPoint || IsPointInPath(path, corner) || !CheckPoint(corner))
                 continue;
 
             var length = (corner - start).Length + (end - corner).Length;
