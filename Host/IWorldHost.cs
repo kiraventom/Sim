@@ -9,6 +9,8 @@ public interface IWorldHost
 
     int SelectedObjectId { get; }
 
+    long SnapshotVersion { get; }
+
     void SelectNextObject();
     void SelectPrevObject();
 

@@ -8,7 +8,9 @@ namespace Sim.View;
 
 public abstract class Renderer
 {
-    protected virtual int FPS => 60;
+    // Каждый кадр = полная перерисовка и композит всего окна (в headless-окружении ~37% ядра на 60 fps), 
+    // а мир тикает отдельно. 30 fps для отладочного вида достаточно.
+    protected virtual int FPS => 30;
 
     private readonly Avalonia.Media.Imaging.WriteableBitmap _bitmap;
     private readonly Avalonia.Threading.DispatcherTimer _timer;
@@ -19,7 +21,10 @@ public abstract class Renderer
     public PanCalculator PanCalc { get; }
 
     public Action<EntitySnapshot> UpdateSnapshot { get; init; } = (_) => { };
+    public Func<long> GetSnapshotVersion { get; init; } = () => 0;
     public Func<int> GetSelectedObjectId { get; init; } = () => -1;
+
+    private long LastDrawnVersion = -1;
 
     protected Point RenderScale = new Point(1.0, 1.0);
     protected virtual bool DrawPaths { get; private set; } = true;
@@ -68,6 +73,12 @@ public abstract class Renderer
 
     private void Draw(object sender, EventArgs e)
     {
+        var version = GetSnapshotVersion();
+        if (version == LastDrawnVersion)
+            return;
+
+        LastDrawnVersion = version;
+
         UpdateSnapshot(_snapshot);
 
         var selectedObjectId = GetSelectedObjectId();

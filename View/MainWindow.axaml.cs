@@ -5,6 +5,7 @@ using Microsoft.Extensions.Hosting;
 using Sim.Host;
 using System;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -23,6 +24,10 @@ public partial class MainWindow : Window
 
     private InputHandler InputHandler;
 
+    private IHost Host;
+    private CancellationTokenSource HostCancellation;
+    private PosixSignalRegistration[] ShutdownSignals;
+
     public MainWindow()
     {
         InitializeComponent();
@@ -31,13 +36,17 @@ public partial class MainWindow : Window
 
     protected override void OnLoaded(RoutedEventArgs e)
     {
-        var host = Sim.Host.HostBuilder.Create()
+        Host = Sim.Host.HostBuilder.Create()
             .UseCommandLineArgs()
             .Build();
 
-        var cts = new CancellationTokenSource();
-        Closed += (s, e) => cts.Cancel();
-        host.StartAsync(cts.Token);
+        HostCancellation = new CancellationTokenSource();
+        Closed += OnClosed;
+        RegisterShutdownSignals();
+        Host.StartAsync(HostCancellation.Token);
+
+        var host = Host;
+        var cts = HostCancellation;
 
         var worldHost = host.Services.GetServices<IHostedService>().OfType<IWorldHost>().First();
 
@@ -52,7 +61,7 @@ public partial class MainWindow : Window
                 catch (TaskCanceledException)
                 {
                 }
-                catch (Exception e)
+                catch (Exception)
                 {
                     Dispatcher.Invoke(() => ObjectInfoText.Text = "error");
                 }
@@ -64,7 +73,7 @@ public partial class MainWindow : Window
                 catch (TaskCanceledException)
                 {
                 }
-                catch (Exception e)
+                catch (Exception)
                 {
                     Dispatcher.Invoke(() => WorldInfoText.Text = "error");
                 }
@@ -77,6 +86,44 @@ public partial class MainWindow : Window
         SetupInputHandler(worldHost);
     }
 
+    private void OnClosed(object sender, EventArgs e)
+    {
+        if (ShutdownSignals is not null)
+        {
+            foreach (var registration in ShutdownSignals)
+                registration.Dispose();
+
+            ShutdownSignals = null;
+        }
+
+        HostCancellation?.Cancel();
+
+        if (Host is not null)
+        {
+            Host.StopAsync().GetAwaiter().GetResult();
+            Host.Dispose();
+            Host = null;
+        }
+    }
+
+    private void RegisterShutdownSignals()
+    {
+        // Generic host (ConsoleLifetime) сам ловит SIGTERM и гасит только фоновые сервисы,
+        // окно при этом остаётся жить и процесс висит. Закрываем окно сами.
+        ShutdownSignals =
+        [
+            PosixSignalRegistration.Create(PosixSignal.SIGINT, HandleShutdownSignal),
+            PosixSignalRegistration.Create(PosixSignal.SIGQUIT, HandleShutdownSignal),
+            PosixSignalRegistration.Create(PosixSignal.SIGTERM, HandleShutdownSignal),
+        ];
+    }
+
+    private void HandleShutdownSignal(PosixSignalContext context)
+    {
+        context.Cancel = true;
+        Avalonia.Threading.Dispatcher.UIThread.Post(Close);
+    }
+
     private void SetupRenderers(IWorldHost worldHost)
     {
         var zoomCalc = new ZoomCalculator();
@@ -86,6 +133,7 @@ public partial class MainWindow : Window
         MapRenderer = new MapRenderer(MapWidth, MapHeight, RenderScaling, zoomCalc, panCalc)
         {
             UpdateSnapshot = worldHost.UpdateSnapshot,
+            GetSnapshotVersion = () => worldHost.SnapshotVersion,
             GetSelectedObjectId = () => worldHost.SelectedObjectId
         };
 
@@ -97,6 +145,7 @@ public partial class MainWindow : Window
         MiniMapRenderer = new MiniMapRenderer(MiniMapWidth, MiniMapHeight, RenderScaling, zoomCalc, panCalc)
         {
             UpdateSnapshot = worldHost.UpdateSnapshot,
+            GetSnapshotVersion = () => worldHost.SnapshotVersion,
             GetSelectedObjectId = () => worldHost.SelectedObjectId
         };
 

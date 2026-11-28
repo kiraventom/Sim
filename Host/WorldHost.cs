@@ -23,6 +23,8 @@ internal class WorldHost(ILogger<WorldHost> logger, World world, Map map, IdCont
 
     public int SelectedObjectId => _selectedIndex >= 0 ? idContainer.Ids[_selectedIndex] : -1;
 
+    public long SnapshotVersion => cache.Version;
+
     public void UpdateSnapshot(EntitySnapshot snapshot) => cache.UpdateSnapshot(snapshot);
 
     public void TogglePause() => _isPaused = !_isPaused;
