@@ -141,6 +141,8 @@ public static class Program
         Check(mapSize?.Text == "карта 1000×1000 клеток", $"над картой размер: {mapSize?.Text}");
         Check(worldInfo?.Text?.Contains("Карта: 1000×1000") == true, "в панели мира есть размер карты");
         Check(worldInfo?.Text?.Contains("озёр 1") == true, $"в панели мира состав ландшафта: {OneLine(worldInfo?.Text)}");
+        Check(worldInfo?.Text?.Contains("Жителей: 20 (запрошено 20)") == true,
+            $"в панели мира число жителей: {OneLine(worldInfo?.Text)}");
         Check(worldInfo?.Text?.Contains("Течение реки: выкл") == true, "течение реки по умолчанию выключено");
         Check(info?.Text == "тапните по объекту на карте", $"до выбора подсказка про тап: {info?.Text}");
 
@@ -246,12 +248,14 @@ public static class Program
         await Task.Delay(200);
 
         Check(newWorldPanel.IsVisible, "окно нового мира открылось");
-        Check((mapSizeBox?.ItemsSource as IEnumerable<string>)?.Count() == 3,
-            "в списке размеров карты три варианта");
+        Check((mapSizeBox?.ItemsSource as IEnumerable<string>)?.Count() == 4,
+            "в списке размеров карты четыре варианта (200, 500, 1000, 2000)");
+        Check((mapSizeBox?.ItemsSource as IEnumerable<string>)?.FirstOrDefault() == "200 × 200",
+            "первый вариант — 200 × 200");
         Check(Math.Abs((humansBox?.Value ?? 0) - 20) < 0.5m, $"в поле жителей текущее число: {humansBox?.Value}");
         Check(obstaclesBox?.IsChecked == true, "препятствия отмечены — как в текущем мире");
 
-        mapSizeBox.SelectedIndex = 0;
+        mapSizeBox.SelectedIndex = 0;   // 200 × 200
         humansBox.Value = 5;
         obstaclesBox.IsChecked = false;
         seedBox.Text = "42";
@@ -260,8 +264,8 @@ public static class Program
         await Task.Delay(2000);
 
         Check(!newWorldPanel.IsVisible, "окно закрылось после «Создать»");
-        Check(mapSize?.Text == "карта 500×500 клеток", $"новый мир: {mapSize?.Text}");
-        Check(worldInfo?.Text?.Contains("Карта: 500×500") == true, $"в панели мира новый размер: {OneLine(worldInfo?.Text)}");
+        Check(mapSize?.Text == "карта 200×200 клеток", $"новый мир: {mapSize?.Text}");
+        Check(worldInfo?.Text?.Contains("Карта: 200×200") == true, $"в панели мира новый размер: {OneLine(worldInfo?.Text)}");
         Check(worldInfo?.Text?.Contains("0 объектов") == true, "препятствий в новом мире нет");
         Check(info?.Text == "тапните по объекту на карте", "в новом мире выбор сброшен");
         Check(errorBorder is not null && !errorBorder.IsVisible, "новый мир создался без ошибки");
@@ -272,6 +276,27 @@ public static class Program
         Results.Add($"новый мир: жителей в снапшоте {snapshot.Humans.Count}, препятствий {snapshot.Obstacles.Count}");
         Check(snapshot.Humans.Count is > 0 and <= 5, $"в новом мире 5 жителей: {snapshot.Humans.Count}");
         Check(snapshot.Obstacles.Count == 0, "в новом мире нет препятствий");
+
+        // 7б. Ещё один новый мир — с препятствиями и сидом. Это ровно тот случай, на который
+        // жаловались: после «Создать» в мире не оказывалось жителей.
+        newWorldButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(200);
+
+        mapSizeBox.SelectedIndex = 2;   // 1000 × 1000
+        humansBox.Value = 20;
+        obstaclesBox.IsChecked = true;
+        seedBox.Text = "7";
+
+        createButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(2500);
+
+        snapshot = new EntitySnapshot();
+        view.WorldHostForTests.UpdateSnapshot(snapshot);
+
+        Results.Add($"мир с препятствиями: {OneLine(worldInfo?.Text)}");
+        Check(snapshot.Obstacles.Count > 0, $"в мире есть препятствия: {snapshot.Obstacles.Count}");
+        Check(snapshot.Humans.Count == 20, $"в мире с препятствиями 20 жителей: {snapshot.Humans.Count}");
+        Check(worldInfo?.Text?.Contains("Жителей: 20 (запрошено 20)") == true, "панель мира показывает 20 жителей");
 
         // 8. Скриншот открытого окна нового мира — отдельным файлом
         newWorldButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

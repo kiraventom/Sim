@@ -33,9 +33,12 @@ public partial class MainView : UserControl
     public const int DefaultObstacles = 160;
 
     /// <summary>Размеры карты в клетках — то, что можно выбрать в окне нового мира.</summary>
-    private static readonly int[] MapSides = [500, 1000, 2000];
+    private static readonly int[] MapSides = [200, 500, 1000, 2000];
 
-    private static readonly string[] MapSizeNames = ["500 × 500", "1000 × 1000", "2000 × 2000"];
+    private static readonly string[] MapSizeNames = ["200 × 200", "500 × 500", "1000 × 1000", "2000 × 2000"];
+
+    /// <summary>Какой размер выбран по умолчанию (1000 × 1000).</summary>
+    private const int DefaultSizeIndex = 2;
 
     /// <summary>Радиус попадания пальцем: на телефоне объект сам по себе мельче подушечки.</summary>
     private const double TapToleranceDip = 18;
@@ -85,7 +88,7 @@ public partial class MainView : UserControl
         InitializeComponent();
 
         MapSizeBox.ItemsSource = MapSizeNames;
-        MapSizeBox.SelectedIndex = 1;
+        MapSizeBox.SelectedIndex = DefaultSizeIndex;
 
         MapImage.PointerPressed += OnMapPointerPressed;
         MapImage.PointerMoved += OnMapPointerMoved;
@@ -523,7 +526,7 @@ public partial class MainView : UserControl
 
         var index = Array.IndexOf(MapSides, _settings.MapWidth);
 
-        MapSizeBox.SelectedIndex = index >= 0 ? index : 1;
+        MapSizeBox.SelectedIndex = index >= 0 ? index : DefaultSizeIndex;
         HumansBox.Value = Math.Clamp(_settings.HumansCount, 1, 200);
         ObstaclesBox.IsChecked = _settings.ObstaclesCount > 0;
         SeedBox.Text = string.Empty;
@@ -554,23 +557,22 @@ public partial class MainView : UserControl
         }
 
         // сид: пусто — случайный. Без явного сида новый мир каждый раз другой.
-        if (string.IsNullOrWhiteSpace(SeedBox.Text))
+        int? seed = null;
+
+        if (!string.IsNullOrWhiteSpace(SeedBox.Text))
         {
-            RND.SetSeed(Random.Shared.Next());
-        }
-        else if (int.TryParse(SeedBox.Text.Trim(), out var seed))
-        {
-            RND.SetSeed(seed);
-        }
-        else
-        {
-            ShowNewWorldError("Сид должен быть целым числом (или пустым — тогда случайный).");
-            return;
+            if (!int.TryParse(SeedBox.Text.Trim(), out var parsedSeed))
+            {
+                ShowNewWorldError("Сид должен быть целым числом (или пустым — тогда случайный).");
+                return;
+            }
+
+            seed = parsedSeed;
         }
 
         try
         {
-            RestartWorld(new WorldSettings(humans, obstacles, side, side));
+            RestartWorld(new WorldSettings(humans, obstacles, side, side), seed);
 
             NewWorldPanel.IsVisible = false;
         }
@@ -589,10 +591,15 @@ public partial class MainView : UserControl
     /// <summary>
     /// Новый мир: старый хост гасим целиком (мир, сетка местности, поиск пути живут
     /// в его DI-контейнере) и поднимаем новый с теми же размерами картинки.
+    ///
+    /// Сид выставляем именно здесь — после остановки старого мира: RND статический,
+    /// и живой старый мир продолжал бы тянуть из него числа одновременно с генерацией.
     /// </summary>
-    private void RestartWorld(WorldSettings settings)
+    private void RestartWorld(WorldSettings settings, int? seed)
     {
         StopSimulation();
+
+        RND.SetSeed(seed ?? Random.Shared.Next());
 
         _paused = false;
         PauseButton.Content = "Пауза";
@@ -629,7 +636,17 @@ public partial class MainView : UserControl
 
         if (Host is not null)
         {
-            Host.StopAsync().GetAwaiter().GetResult();
+            // старый мир важнее не «дожать»: если он не остановился, это беда лога,
+            // а не повод не создавать новый
+            try
+            {
+                Host.StopAsync().GetAwaiter().GetResult();
+            }
+            catch (Exception e)
+            {
+                Diagnostics.Report("stop-simulation", e);
+            }
+
             Host.Dispose();
             Host = null;
         }

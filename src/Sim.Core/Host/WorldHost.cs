@@ -106,6 +106,7 @@ internal class WorldHost(
             Пауза: {_isPaused}
             Скорость: {(1.0 / SpeedMod):0.##}x ({Interval} мс на тик, {World.TICKS_PER_SECOND} тиков/с)
             Карта: {settings.MapWidth}×{settings.MapHeight} клеток
+            Жителей: {world.Objects.Values.OfType<Human>().Count()} (запрошено {settings.HumansCount})
             Течение реки: {(settings.RiverCurrent ? "вкл" : "выкл")}
             Препятствий: {_landscapeInfo}
             """;
@@ -191,8 +192,14 @@ internal class WorldHost(
         return text.ToString();
     }
 
+    /// <summary>Сколько раз пробуем поставить объект, прежде чем сдаться.</summary>
+    private const int PLACE_ATTEMPTS = 3;
+
     private void PlaceResidents()
     {
+        var humans = 0;
+        var houses = 0;
+
         for (int i = 0; i < settings.HumansCount; ++i)
         {
             var human = humanFactory.Build();
@@ -200,30 +207,54 @@ internal class WorldHost(
 
             house.AssignOwner(human);
 
-            Place(house);
-            Place(human);
+            if (Place(house))
+                ++houses;
+
+            if (Place(human))
+                ++humans;
         }
+
+        // Раньше единственным следом неудачной расстановки были LogError в файле: если
+        // жители не вставали, мир выглядел пустым, и понять это из UI было нельзя.
+        if (humans < settings.HumansCount)
+            logger.LogWarning("Жители: поставлено {Placed} из {Requested}, домов {Houses}",
+                humans, settings.HumansCount, houses);
+        else
+            logger.LogInformation("Жители: поставлено {Placed} из {Requested}, домов {Houses}",
+                humans, settings.HumansCount, houses);
     }
 
-    private void Place(SimObject obj)
+    /// <summary>
+    /// Поставить объект на карту. Пробуем несколько раз: прямоугольник каждый раз случайный,
+    /// и в плотном мире с первого раза место может не найтись.
+    /// </summary>
+    private bool Place(SimObject obj)
     {
-        var rect = obj.RandStartRect(map);
-
-        if (rect.IsInvalid())
+        for (int attempt = 0; attempt < PLACE_ATTEMPTS; ++attempt)
         {
-            logger.LogError("Failed to find free rect for size {Size}, skipping", obj.Size);
-            return;
-        }
+            var rect = obj.RandStartRect(map);
 
-        if (map.TryPlace(obj.Id, rect))
-        {
+            if (rect.IsInvalid())
+            {
+                logger.LogDebug("Failed to find free rect for size {Size}, attempt {Attempt}", obj.Size, attempt);
+                continue;
+            }
+
+            if (!map.TryPlace(obj.Id, rect))
+            {
+                logger.LogDebug("Failed to place {Id} at {Rect}, attempt {Attempt}", obj.Id, rect, attempt);
+                continue;
+            }
+
             world.AddObject(obj);
             logger.LogTrace("Placed {Id} at {Rect}", obj.Id, rect);
+            return true;
         }
-        else
-        {
-            logger.LogError("Failed to place {Id} at {Rect}, skipping", obj.Id, rect);
-        }
+
+        logger.LogWarning("Не удалось поставить объект {Id} (размер {Size}) за {Attempts} попытки",
+            obj.Id, obj.Size, PLACE_ATTEMPTS);
+
+        return false;
     }
 
     public void SpeedUp()
