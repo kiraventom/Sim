@@ -1,0 +1,25 @@
+<Project>
+
+  <!-- Общие настройки для всех проектов решения. -->
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <AvaloniaVersion>12.0.1</AvaloniaVersion>
+    <SkiaSharpVersion>3.119.3-preview.1.1</SkiaSharpVersion>
+    <ExtensionsVersion>10.0.6</ExtensionsVersion>
+  </PropertyGroup>
+
+  <!-- Android SDK и JDK лежат по машинно-зависимым путям. Их можно задать
+       переменными окружения SIM_ANDROID_SDK / SIM_JAVA_SDK либо файлом
+       Directory.Build.user.props (в .gitignore, в репозиторий не попадает). -->
+  <PropertyGroup Condition="'$(AndroidSdkDirectory)' == '' and '$(SIM_ANDROID_SDK)' != ''">
+    <AndroidSdkDirectory>$(SIM_ANDROID_SDK)</AndroidSdkDirectory>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(JavaSdkDirectory)' == '' and '$(SIM_JAVA_SDK)' != ''">
+    <JavaSdkDirectory>$(SIM_JAVA_SDK)</JavaSdkDirectory>
+  </PropertyGroup>
+
+  <Import Project="Directory.Build.user.props" Condition="Exists('Directory.Build.user.props')" />
+
+</Project>

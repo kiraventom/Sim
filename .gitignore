@@ -2,3 +2,6 @@ bin
 obj
 *.swp
 *.swo
+Directory.Build.user.props
+*.user
+*.apk

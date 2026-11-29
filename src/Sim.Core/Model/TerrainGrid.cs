@@ -1,0 +1,338 @@
+using System;
+using System.Collections.Generic;
+using Sim.Geometry;
+using Sim.Model.Objects;
+using Sim.Model.Objects.Buildings;
+using Sim.Model.Objects.Obstacles;
+
+namespace Sim.Model;
+
+/// <summary>
+/// Местность в виде сетки: во сколько раз здесь медленнее идти и куда сносит течением.
+///
+/// Зачем сетка, а не «спросить у препятствий на месте»: у озера и реки проходимость
+/// зависит не от прямоугольника, а от формы (мелко только у берега) и от течения.
+/// Сетка считается один раз на старте и дальше используется и поиском пути, и движением.
+/// </summary>
+internal sealed class TerrainGrid(World world, Map map, WorldSettings settings)
+{
+    private const byte FREE = 100;
+    private const byte BLOCKED = 0;
+    private const byte LAKE_MARKER = 255;
+
+    private readonly List<RiverObstacle> _rivers = [];
+    private readonly List<LakeObstacle> _lakes = [];
+
+    private byte[] _speed = [];
+    private int _size;
+
+    /// <summary>Сколько клеток по стороне (карта нормализованная, сетка квадратная).</summary>
+    public int Size => _size;
+    public double CellSize => _size > 0 ? 1.0 / _size : 0;
+
+    /// <summary>Пересчитать местность. Вызывается после расстановки объектов.</summary>
+    public void Build()
+    {
+        _size = Math.Clamp(Math.Min(settings.MapWidth, settings.MapHeight), 256, 512);
+        _speed = new byte[_size * _size];
+        Array.Fill(_speed, FREE);
+        _rivers.Clear();
+        _lakes.Clear();
+
+        MarkPassable();
+        SmoothLakes();
+        MarkBlockers();
+        ClearancePass();
+    }
+
+    /// <summary>
+    /// Житель — не точка, у него есть ширина (0.005 карты ≈ 2.5 клетки сетки). Если путь
+    /// пройдёт вплотную к камню, движение упрётся в него: проверка движения работает
+    /// с прямоугольником жителя, а поиск пути — с центрами клеток. Поэтому непроходимые
+    /// клетки расширяем на пару клеток — путь сам держит зазор.
+    /// </summary>
+    private void ClearancePass()
+    {
+        const int radius = 2;
+
+        var blocked = new List<int>();
+
+        for (int i = 0; i < _speed.Length; ++i)
+        {
+            if (_speed[i] == BLOCKED)
+                blocked.Add(i);
+        }
+
+        foreach (var cell in blocked)
+        {
+            var x = cell % _size;
+            var y = cell / _size;
+
+            for (int dy = -radius; dy <= radius; ++dy)
+            {
+                for (int dx = -radius; dx <= radius; ++dx)
+                {
+                    var nx = x + dx;
+                    var ny = y + dy;
+
+                    if (nx < 0 || ny < 0 || nx >= _size || ny >= _size)
+                        continue;
+
+                    _speed[ny * _size + nx] = BLOCKED;
+                }
+            }
+        }
+    }
+
+    public double GetSpeedFactor(Point point)
+    {
+        var cell = CellOf(point);
+
+        if (cell < 0)
+            return 1.0;
+
+        return _speed[cell] / 100.0;
+    }
+
+    public double GetSpeedFactor(int x, int y)
+    {
+        if (x < 0 || y < 0 || x >= _size || y >= _size)
+            return 0;
+
+        return _speed[y * _size + x] / 100.0;
+    }
+
+    public bool IsPassable(Point point) => GetSpeedFactor(point) > 0;
+
+    /// <summary>Помещается ли прямоугольник целиком на проходимую местность.</summary>
+    public bool IsPassable(Rect rect)
+    {
+        foreach (var point in SamplePoints(rect))
+        {
+            if (!IsPassable(point))
+                return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>Снос течением в точке (нулевой вектор, если течения нет).</summary>
+    public Point GetDrift(Point point)
+    {
+        foreach (var river in _rivers)
+        {
+            if (river.Contains(point))
+                return river.GetDrift(point);
+        }
+
+        return Point.ZERO;
+    }
+
+    /// <summary>
+    /// Применить местность к смещению: замедление по скорости клетки плюс снос течением.
+    /// Если из-за сноса житель уехал бы в непроходимое (в глубину озера или в камень),
+    /// снос отбрасывается — идти своими ногами всегда можно.
+    /// </summary>
+    public Point Apply(Point pos, Point offset)
+    {
+        var speed = GetSpeedFactor(pos);
+        var walk = offset * Math.Clamp(speed, TerrainRules.MinMoveFactor, 1.0);
+        var drift = GetDrift(pos);
+
+        if (drift.IsZero())
+            return walk;
+
+        if (IsPassable(pos + walk + drift))
+            return walk + drift;
+
+        return walk;
+    }
+
+    public int CellOf(Point point)
+    {
+        if (point.IsInvalid() || point.IsOnMap() == false)
+            return -1;
+
+        var x = Math.Clamp((int)(point.X * _size), 0, _size - 1);
+        var y = Math.Clamp((int)(point.Y * _size), 0, _size - 1);
+        return y * _size + x;
+    }
+
+    /// <summary>Центр клетки по её индексу.</summary>
+    public Point CellCenter(int cell)
+    {
+        var x = cell % _size;
+        var y = cell / _size;
+        return new Point((x + 0.5) * CellSize, (y + 0.5) * CellSize);
+    }
+
+    private void MarkPassable()
+    {
+        foreach (var id in map.Rects.Keys)
+        {
+            if (!world.Objects.TryGetValue(id, out var obj) || obj is not Obstacle obstacle)
+                continue;
+
+            switch (obstacle.Kind)
+            {
+                case ObstacleKind.Forest:
+                    foreach (var part in obstacle.Parts)
+                        MarkRect(part, (byte)Math.Round(TerrainRules.ForestSpeedFactor * 100));
+
+                    break;
+
+                case ObstacleKind.River when obstacle is RiverObstacle river:
+                    _rivers.Add(river);
+                    foreach (var part in obstacle.Parts)
+                        MarkRect(part, (byte)Math.Round(TerrainRules.WaterSpeedFactor * 100));
+
+                    break;
+
+                case ObstacleKind.Lake when obstacle is LakeObstacle lake:
+                    _lakes.Add(lake);
+
+                    foreach (var part in obstacle.Parts)
+                        MarkRect(part, LAKE_MARKER);
+
+                    break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Озеро проходимо только у берега: помечаем мелководье по расстоянию до края.
+    /// Расстояние считается по клеткам от внешней границы всех плит озера сразу,
+    /// поэтому внутренние «швы» между плитами берегом не считаются.
+    /// </summary>
+    private void SmoothLakes()
+    {
+        var distance = new int[_speed.Length];
+        Array.Fill(distance, int.MaxValue);
+
+        var queue = new Queue<int>();
+
+        for (int i = 0; i < _speed.Length; ++i)
+        {
+            if (_speed[i] != LAKE_MARKER)
+                continue;
+
+            if (IsLakeEdge(i))
+            {
+                distance[i] = 1;
+                queue.Enqueue(i);
+            }
+        }
+
+        while (queue.Count > 0)
+        {
+            var cell = queue.Dequeue();
+            var x = cell % _size;
+            var y = cell / _size;
+
+            for (int d = 0; d < 4; ++d)
+            {
+                var nx = x + (d == 0 ? -1 : d == 1 ? 1 : 0);
+                var ny = y + (d == 2 ? -1 : d == 3 ? 1 : 0);
+
+                if (nx < 0 || ny < 0 || nx >= _size || ny >= _size)
+                    continue;
+
+                var next = ny * _size + nx;
+
+                if (_speed[next] != LAKE_MARKER || distance[next] != int.MaxValue)
+                    continue;
+
+                distance[next] = distance[cell] + 1;
+                queue.Enqueue(next);
+            }
+        }
+
+        var shore = (byte)Math.Round(TerrainRules.WaterSpeedFactor * 100);
+        var bandCells = 0;
+
+        foreach (var lake in _lakes)
+            bandCells = Math.Max(bandCells, (int)Math.Ceiling(lake.ShoreBandWidth / CellSize));
+
+        for (int i = 0; i < _speed.Length; ++i)
+        {
+            if (_speed[i] != LAKE_MARKER)
+                continue;
+
+            _speed[i] = distance[i] is > 0 and < int.MaxValue && distance[i] <= bandCells ? shore : BLOCKED;
+        }
+    }
+
+    private bool IsLakeEdge(int cell)
+    {
+        var x = cell % _size;
+        var y = cell / _size;
+
+        for (int dy = -1; dy <= 1; ++dy)
+        {
+            for (int dx = -1; dx <= 1; ++dx)
+            {
+                if (dx == 0 && dy == 0)
+                    continue;
+
+                var nx = x + dx;
+                var ny = y + dy;
+
+                if (nx < 0 || ny < 0 || nx >= _size || ny >= _size)
+                    return true;
+
+                if (_speed[ny * _size + nx] != LAKE_MARKER)
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void MarkBlockers()
+    {
+        foreach (var (id, _) in map.Rects)
+        {
+            if (!world.Objects.TryGetValue(id, out var obj) || !obj.BlocksPath)
+                continue;
+
+            if (obj is Obstacle obstacle)
+            {
+                foreach (var part in obstacle.Parts)
+                    MarkRect(part, BLOCKED);
+
+                continue;
+            }
+
+            if (obj is Building)
+                MarkRect(map[id], BLOCKED);
+        }
+    }
+
+    private void MarkRect(Rect rect, byte value)
+    {
+        if (_size <= 0 || rect.IsInvalid())
+            return;
+
+        var x0 = Math.Clamp((int)Math.Floor(rect.Left * _size), 0, _size - 1);
+        var x1 = Math.Clamp((int)Math.Ceiling(rect.Right * _size) - 1, x0, _size - 1);
+        var y0 = Math.Clamp((int)Math.Floor(rect.Top * _size), 0, _size - 1);
+        var y1 = Math.Clamp((int)Math.Ceiling(rect.Bottom * _size) - 1, y0, _size - 1);
+
+        for (int y = y0; y <= y1; ++y)
+        {
+            var row = y * _size;
+
+            for (int x = x0; x <= x1; ++x)
+                _speed[row + x] = value;
+        }
+    }
+
+    private static IEnumerable<Point> SamplePoints(Rect rect)
+    {
+        yield return rect.TopLeft;
+        yield return rect.TopRight;
+        yield return rect.BottomLeft;
+        yield return rect.BottomRight;
+        yield return rect.Center;
+    }
+}

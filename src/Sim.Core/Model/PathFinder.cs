@@ -1,0 +1,414 @@
+using System;
+using System.Collections.Generic;
+using Sim.Geometry;
+using Sim.Model.Objects;
+
+namespace Sim.Model;
+
+/// <summary>
+/// Поиск маршрута по сетке местности (A*).
+///
+/// Профилей два, и это принципиально: «чистый» маршрут идёт только по обычной земле,
+/// «со штрафами» — ещё и лесом/водой/рекой. Житель выбирает между ними по времени,
+/// а не по длине: идти через лес в четыре раза медленнее, чем вокруг.
+///
+/// Сетка — общая на весь мир, поэтому буферы поиска тоже общие (поиск идёт
+/// в потоке мира, параллельных вызовов нет).
+/// </summary>
+internal sealed class PathFinder(TerrainGrid terrain)
+{
+    private const double DIAGONAL = 1.4142135623730951;
+
+    /// <summary>Насколько далеко ищем проходимую клетку, если цель/старт попали в стену.</summary>
+    private const int NEAREST_SEARCH_RADIUS = 24;
+
+    /// <summary>Сколько узлов просматриваем при сглаживании пути.</summary>
+    private const int SMOOTH_WINDOW = 24;
+
+    private double[] _cost = [];
+    private int[] _parent = [];
+    private int[] _visit = [];
+    private int _visitStamp;
+    private int _size;
+
+    /// <summary>
+    /// Найти путь. <paramref name="allowPenalties"/> = false — только обычная местность.
+    /// <paramref name="time"/> — оценка времени прохода в долях карты (длина / скорость).
+    /// </summary>
+    public bool TryFind(Point from, Point to, bool allowPenalties, out Path path, out double time)
+    {
+        path = null;
+        time = 0;
+
+        if (from.IsInvalid() || to.IsInvalid() || terrain.Size == 0)
+            return false;
+
+        EnsureBuffers(terrain.Size);
+
+        var startCell = FindStartCell(from, allowPenalties);
+        var goalCell = FindNearestAllowedCell(to, allowPenalties);
+
+        if (startCell < 0 || goalCell < 0)
+            return false;
+
+        var cells = Search(startCell, goalCell, allowPenalties);
+
+        if (cells is null)
+            return false;
+
+        var points = BuildPoints(from, to, cells, allowPenalties);
+
+        if (points.Count < 2)
+            return false;
+
+        path = Path.FromPoints(points);
+        time = PathTime(points);
+        return true;
+    }
+
+    /// <summary>Время прохода по ломаной: на каждом участке складываем длину, делённую на скорость.</summary>
+    public double PathTime(IReadOnlyList<Point> points)
+    {
+        var time = 0.0;
+        var step = terrain.CellSize * 0.5;
+
+        for (int i = 1; i < points.Count; ++i)
+        {
+            var a = points[i - 1];
+            var b = points[i];
+            var length = (b - a).Length;
+
+            if (length <= 0)
+                continue;
+
+            var samples = Math.Max(1, (int)Math.Ceiling(length / step));
+            var direction = (b - a).Normalize();
+
+            for (int s = 0; s < samples; ++s)
+            {
+                var point = a + direction * (s * length / samples);
+                // ниже этого движение не замедляется и в самой симуляции — оценка должна совпадать
+                var speed = Math.Max(terrain.GetSpeedFactor(point), TerrainRules.MinMoveFactor);
+                time += length / samples / speed;
+            }
+        }
+
+        return time;
+    }
+
+    private List<int> Search(int startCell, int goalCell, bool allowPenalties)
+    {
+        var stamp = NextStamp();
+        var queue = new PriorityQueue<int, double>();
+
+        _cost[startCell] = 0;
+        _parent[startCell] = -1;
+        _visit[startCell] = stamp;
+
+        queue.Enqueue(startCell, Heuristic(startCell, goalCell));
+
+        while (queue.TryDequeue(out var cell, out var priority))
+        {
+            var cost = _cost[cell];
+
+            if (priority > cost + Heuristic(cell, goalCell) + 1e-9)
+                continue;
+
+            if (cell == goalCell)
+                return RestorePath(cell);
+
+            var x = cell % _size;
+            var y = cell / _size;
+
+            for (int dy = -1; dy <= 1; ++dy)
+            {
+                for (int dx = -1; dx <= 1; ++dx)
+                {
+                    if (dx == 0 && dy == 0)
+                        continue;
+
+                    var nx = x + dx;
+                    var ny = y + dy;
+
+                    if (!IsAllowed(nx, ny, allowPenalties))
+                        continue;
+
+                    // по диагонали нельзя проскакивать между двумя запрещёнными клетками
+                    if (dx != 0 && dy != 0 && (!IsAllowed(x + dx, y, allowPenalties) || !IsAllowed(x, y + dy, allowPenalties)))
+                        continue;
+
+                    var next = ny * _size + nx;
+                    var step = terrain.CellSize * (dx != 0 && dy != 0 ? DIAGONAL : 1.0);
+                    var nextCost = cost + step / SpeedOf(next);
+
+                    if (_visit[next] == stamp && _cost[next] <= nextCost)
+                        continue;
+
+                    _visit[next] = stamp;
+                    _cost[next] = nextCost;
+                    _parent[next] = cell;
+                    queue.Enqueue(next, nextCost + Heuristic(next, goalCell));
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private List<int> RestorePath(int goalCell)
+    {
+        var cells = new List<int>();
+
+        for (int cell = goalCell; cell >= 0; cell = _parent[cell])
+            cells.Add(cell);
+
+        cells.Reverse();
+        return cells;
+    }
+
+    /// <summary>Точки пути: старт, повороты по клеткам, сглаживание и точная цель в конце.</summary>
+    private List<Point> BuildPoints(Point from, Point to, List<int> cells, bool allowPenalties)
+    {
+        var raw = new List<Point>(cells.Count + 2) { from };
+
+        for (int i = 1; i < cells.Count; ++i)
+            raw.Add(terrain.CellCenter(cells[i]));
+
+        var last = raw[^1];
+
+        if (IsSegmentClear(last, to, allowPenalties))
+            raw.Add(to);
+
+        var compressed = Compress(raw);
+
+        return Smooth(compressed, allowPenalties);
+    }
+
+    /// <summary>Выкидываем узлы, которые стоят на прямой между соседями.</summary>
+    private static List<Point> Compress(List<Point> points)
+    {
+        if (points.Count <= 2)
+            return points;
+
+        var result = new List<Point>(points.Count) { points[0] };
+
+        for (int i = 1; i < points.Count - 1; ++i)
+        {
+            var a = points[i] - points[i - 1];
+            var b = points[i + 1] - points[i];
+
+            if (a.IsZero() || b.IsZero())
+                continue;
+
+            var cross = Math.Abs(a.X * b.Y - a.Y * b.X);
+            var scale = Math.Max(a.Length, b.Length);
+
+            if (cross / Math.Max(scale, 1e-9) > 1e-6)
+                result.Add(points[i]);
+        }
+
+        result.Add(points[^1]);
+        return result;
+    }
+
+    /// <summary>Сглаживание: из текущей точки идём сразу в самую дальнюю видимую.</summary>
+    private List<Point> Smooth(List<Point> points, bool allowPenalties)
+    {
+        if (points.Count <= 2)
+            return points;
+
+        var result = new List<Point>(points.Count) { points[0] };
+        var index = 0;
+
+        while (index < points.Count - 1)
+        {
+            var next = index + 1;
+            var limit = Math.Min(points.Count - 1, index + SMOOTH_WINDOW);
+
+            for (int candidate = limit; candidate > index + 1; --candidate)
+            {
+                if (!IsSegmentClear(points[index], points[candidate], allowPenalties))
+                    continue;
+
+                next = candidate;
+                break;
+            }
+
+            result.Add(points[next]);
+            index = next;
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Видно ли из одной точки в другую: идём по клеткам вдоль отрезка (а не выборкой
+    /// точек — выборка проскакивает углы, и путь потом упирается в камень).
+    /// Диагональный переход разрешён только если свободны обе соседние клетки —
+    /// ровно как в самом поиске.
+    /// </summary>
+    private bool IsSegmentClear(Point a, Point b, bool allowPenalties)
+    {
+        var n = terrain.Size;
+        var x = Math.Clamp((int)(a.X * n), 0, n - 1);
+        var y = Math.Clamp((int)(a.Y * n), 0, n - 1);
+        var targetX = Math.Clamp((int)(b.X * n), 0, n - 1);
+        var targetY = Math.Clamp((int)(b.Y * n), 0, n - 1);
+
+        if (!IsAllowed(x, y, allowPenalties) && !(x == targetX && y == targetY))
+            return false;
+
+        var dx = b.X - a.X;
+        var dy = b.Y - a.Y;
+        var stepX = Math.Sign(dx);
+        var stepY = Math.Sign(dy);
+
+        var nextBoundaryX = (x + (stepX > 0 ? 1 : 0)) / (double)n;
+        var nextBoundaryY = (y + (stepY > 0 ? 1 : 0)) / (double)n;
+
+        var maxX = stepX == 0 ? double.MaxValue : Math.Abs((nextBoundaryX - a.X) / dx);
+        var maxY = stepY == 0 ? double.MaxValue : Math.Abs((nextBoundaryY - a.Y) / dy);
+        var deltaX = stepX == 0 ? double.MaxValue : terrain.CellSize / Math.Abs(dx);
+        var deltaY = stepY == 0 ? double.MaxValue : terrain.CellSize / Math.Abs(dy);
+
+        var guard = 0;
+
+        while ((x != targetX || y != targetY) && guard++ < 4 * n)
+        {
+            if (maxX < maxY)
+            {
+                x += stepX;
+                maxX += deltaX;
+            }
+            else
+            {
+                y += stepY;
+                maxY += deltaY;
+            }
+
+            if (!IsAllowed(x, y, allowPenalties))
+                return false;
+
+            // диагональный шаг не должен проскакивать между двумя препятствиями
+            if (maxX == maxY && (!IsAllowed(x - stepX, y, allowPenalties) || !IsAllowed(x, y - stepY, allowPenalties)))
+                return false;
+        }
+
+        return true;
+    }
+
+    private bool IsAllowed(Point point, bool allowPenalties)
+    {
+        var speed = terrain.GetSpeedFactor(point);
+
+        if (speed <= 0)
+            return false;
+
+        return allowPenalties || speed >= 0.999;
+    }
+
+    private bool IsAllowed(int x, int y, bool allowPenalties)
+    {
+        var speed = terrain.GetSpeedFactor(x, y);
+
+        if (speed <= 0)
+            return false;
+
+        return allowPenalties || speed >= 0.999;
+    }
+
+    private double SpeedOf(int cell) => Math.Max(terrain.GetSpeedFactor(cell % _size, cell / _size), 1e-3);
+
+    private double Heuristic(int from, int to)
+    {
+        var dx = Math.Abs(from % _size - (to % _size));
+        var dy = Math.Abs(from / _size - to / _size);
+        var min = Math.Min(dx, dy);
+
+        return terrain.CellSize * (Math.Max(dx, dy) + (DIAGONAL - 1) * min);
+    }
+
+    /// <summary>Старт: считаем, что оттуда всегда можно выйти, даже если клетка мокрая или лесная.</summary>
+    private int FindStartCell(Point from, bool allowPenalties)
+    {
+        var cell = terrain.CellOf(from);
+
+        if (cell < 0)
+            return -1;
+
+        if (IsAllowed(from, allowPenalties))
+            return cell;
+
+        var nearest = FindNearestAllowedCell(from, allowPenalties);
+        return nearest >= 0 ? nearest : cell;
+    }
+
+    /// <summary>Ближайшая подходящая клетка: цель может оказаться внутри дома или в глубине озера.</summary>
+    private int FindNearestAllowedCell(Point point, bool allowPenalties)
+    {
+        var cell = terrain.CellOf(point);
+
+        if (cell < 0)
+            return -1;
+
+        if (IsAllowed(point, allowPenalties))
+            return cell;
+
+        var x = cell % _size;
+        var y = cell / _size;
+
+        var best = -1;
+        var bestDistance = double.MaxValue;
+
+        for (int radius = 1; radius <= NEAREST_SEARCH_RADIUS && best < 0; ++radius)
+        {
+            for (int dy = -radius; dy <= radius; ++dy)
+            {
+                for (int dx = -radius; dx <= radius; ++dx)
+                {
+                    if (Math.Abs(dx) != radius && Math.Abs(dy) != radius)
+                        continue;
+
+                    var nx = x + dx;
+                    var ny = y + dy;
+
+                    if (!IsAllowed(nx, ny, allowPenalties))
+                        continue;
+
+                    var distance = Math.Sqrt(dx * dx + dy * dy);
+
+                    if (distance >= bestDistance)
+                        continue;
+
+                    bestDistance = distance;
+                    best = ny * _size + nx;
+                }
+            }
+        }
+
+        return best;
+    }
+
+    private void EnsureBuffers(int size)
+    {
+        if (_size == size && _cost.Length == size * size)
+            return;
+
+        _size = size;
+        _cost = new double[size * size];
+        _parent = new int[size * size];
+        _visit = new int[size * size];
+        _visitStamp = 0;
+    }
+
+    private int NextStamp()
+    {
+        if (_visitStamp == int.MaxValue)
+        {
+            Array.Fill(_visit, 0);
+            _visitStamp = 0;
+        }
+
+        return ++_visitStamp;
+    }
+}
