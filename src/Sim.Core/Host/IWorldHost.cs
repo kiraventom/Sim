@@ -14,6 +14,11 @@ public interface IWorldHost
     void SelectNextObject();
     void SelectPrevObject();
 
+    /// <summary>
+    /// Выбрать объект по id (например, тапом по карте). Неизвестный id — снять выбор.
+    /// </summary>
+    bool SelectObject(int id);
+
     string GetInfo(int id);
     string GetWorldInfo();
 

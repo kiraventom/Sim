@@ -54,6 +54,12 @@ public abstract class Renderer
 
     public void Run() => _timer.Start();
 
+    /// <summary>
+    /// Остановить таймер. Нужно мобильному UI: при создании нового мира рендерер
+    /// пересоздаётся, а старый иначе продолжал бы тикать и рисовать в мёртвый битмап.
+    /// </summary>
+    public void Stop() => _timer.Stop();
+
     public void SetRenderScale(Point renderScale) => RenderScale = renderScale;
 
     public void ToggleLines() => DrawPaths = !DrawPaths;
@@ -82,6 +88,8 @@ public abstract class Renderer
 
         LastDrawnVersion = version;
 
+        ClampPan();
+
         UpdateSnapshot(_snapshot);
 
         var selectedObjectId = GetSelectedObjectId();
@@ -106,6 +114,21 @@ public abstract class Renderer
     {
         var rect = new SKRect(0, 0, Width, Height);
         DrawRect(canvas, ref rect, Brushes.Background);
+    }
+
+    /// <summary>
+    /// Карта не должна уезжать за край: после зума/пана сдвиг подрезается в одном месте,
+    /// чтобы этого не приходилось повторять во всех обработчиках ввода.
+    /// </summary>
+    private void ClampPan()
+    {
+        var abs = PanCalc.AbsTopLeft(Width, Height);
+        var clamped = PanCalculator.Clamp(abs, Width, Height, ZoomCalc.Zoom);
+
+        if (clamped.X == abs.X && clamped.Y == abs.Y)
+            return;
+
+        PanCalc.SetAbsTopLeft(clamped, Width, Height);
     }
 
     private void DrawEntities(int selectedObjectId, SKCanvas canvas)

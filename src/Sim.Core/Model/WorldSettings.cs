@@ -3,5 +3,16 @@ namespace Sim.Model;
 /// <summary>
 /// Настройки мира. Размер карты — это единицы измерения («клетки»): сам мир
 /// нормализованный [0..1]², поэтому меняется только масштаб чисел в панелях.
+///
+/// <see cref="RiverCurrent"/> — снос течением в реке. По умолчанию выключен:
+/// с ним пока много проблем (житель, идущий против течения, и планирование перехода
+/// через русло — самая хрупкая часть симуляции). Включается явно: в коде
+/// <c>new WorldSettings(..., RiverCurrent: true)</c> или флагом <c>--current</c>
+/// у десктопной оболочки. Вся логика сноса в ядре при этом остаётся рабочей.
 /// </summary>
-public record WorldSettings(int HumansCount = 10, int ObstaclesCount = 120, int MapWidth = 1000, int MapHeight = 1000);
+public record WorldSettings(
+    int HumansCount = 10,
+    int ObstaclesCount = 120,
+    int MapWidth = 1000,
+    int MapHeight = 1000,
+    bool RiverCurrent = false);

@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Serilog;
 using System;
 using System.IO;
+using System.Linq;
 using static System.Environment;
 using Sim.Model;
 using Sim.Model.Entities;
@@ -45,6 +46,7 @@ public class HostBuilder
         int obstacles = _settings.ObstaclesCount;
         int width = _settings.MapWidth;
         int height = _settings.MapHeight;
+        bool current = _settings.RiverCurrent;
 
         for (int i = 0; i < args.Length - 1; i++)
         {
@@ -60,7 +62,11 @@ public class HostBuilder
                 RND.SetSeed(s);
         }
 
-        _settings = new WorldSettings(humans, obstacles, width, height);
+        // --current включает снос течением в реке (по умолчанию выключен, см. WorldSettings)
+        if (args.Contains("--current"))
+            current = true;
+
+        _settings = new WorldSettings(humans, obstacles, width, height, current);
         return this;
     }
 

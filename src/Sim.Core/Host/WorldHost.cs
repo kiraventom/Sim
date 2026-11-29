@@ -67,6 +67,30 @@ internal class WorldHost(
         entityBuilder.SelectedObjectId = SelectedObjectId;
     }
 
+    /// <summary>
+    /// Выбор по id — то, что нужно тапу по карте: раньше единственным способом было
+    /// прокручивать «следующий/предыдущий» до нужного id.
+    /// </summary>
+    public bool SelectObject(int id)
+    {
+        var ids = idContainer.Ids;
+        var index = -1;
+
+        for (int i = 0; i < ids.Count; ++i)
+        {
+            if (ids[i] != id)
+                continue;
+
+            index = i;
+            break;
+        }
+
+        _selectedIndex = index;
+        entityBuilder.SelectedObjectId = SelectedObjectId;
+
+        return index >= 0;
+    }
+
     public void UnselectObject()
     {
         _selectedIndex = -1;
@@ -82,6 +106,7 @@ internal class WorldHost(
             Пауза: {_isPaused}
             Скорость: {(1.0 / SpeedMod):0.##}x ({Interval} мс на тик, {World.TICKS_PER_SECOND} тиков/с)
             Карта: {settings.MapWidth}×{settings.MapHeight} клеток
+            Течение реки: {(settings.RiverCurrent ? "вкл" : "выкл")}
             Препятствий: {_landscapeInfo}
             """;
     }

@@ -5,12 +5,19 @@ namespace Sim.Model.Objects.Obstacles;
 
 /// <summary>
 /// Река: вытянутая, извилистая, впадает в озеро. Идти по ней можно, но медленно
-/// и сносит течением — поток всегда направлен к озеру (в его центр).
+/// и (если течение включено) сносит — поток всегда направлен к озеру (в его центр).
+///
+/// Течение по умолчанию выключено (<c>WorldSettings.RiverCurrent</c>): река
+/// тогда работает как обычное замедление ×0.5, а планирование маршрутов не уходит
+/// в «drift-aware» режим.
 /// </summary>
-internal sealed class RiverObstacle(int id, IReadOnlyList<Rect> parts, Point flowTarget) : Obstacle(id, parts)
+internal sealed class RiverObstacle(int id, IReadOnlyList<Rect> parts, Point flowTarget, bool hasCurrent) : Obstacle(id, parts)
 {
     /// <summary>Куда течёт вода: центр озера, в которое река впадает.</summary>
     public Point FlowTarget { get; } = flowTarget;
+
+    /// <summary>Включён ли снос течением у этой реки.</summary>
+    public bool HasCurrent { get; } = hasCurrent;
 
     public override ObstacleKind Kind => ObstacleKind.River;
 
@@ -20,6 +27,9 @@ internal sealed class RiverObstacle(int id, IReadOnlyList<Rect> parts, Point flo
 
     public override Point DriftAt(Point point)
     {
+        if (!HasCurrent)
+            return Point.ZERO;
+
         var toTarget = FlowTarget - point;
 
         if (toTarget.IsZero())
