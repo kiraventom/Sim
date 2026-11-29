@@ -1,21 +1,27 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:local="using:SimUi"
              x:Class="SimUi.MainView"
              Background="#111111">
+    <!-- Тёмная тема принудительно: панели у нас тёмные, а Fluent по умолчанию светлый —
+         и кнопки с полями выглядели чёрным по чёрному. -->
+    <ThemeVariantScope RequestedThemeVariant="Dark">
     <Grid RowDefinitions="Auto,*,Auto,Auto" ColumnDefinitions="*">
 
-        <!-- Размер карты над картой: с первого взгляда видно, в каких единицах всё считается. -->
+        <!-- Верхняя строка: размер карты, подсказка о состоянии и создание нового мира. -->
         <Border Grid.Row="0" Background="#1A1A1A" BorderThickness="0,0,0,1" BorderBrush="#333333">
-            <Grid ColumnDefinitions="*,Auto" Margin="8,4">
+            <Grid ColumnDefinitions="*,Auto,Auto" Margin="8,4">
                 <TextBlock Name="MapSizeText" FontSize="11" Foreground="#BBBBBB" VerticalAlignment="Center" Text="карта" />
                 <TextBlock Grid.Column="1" Name="SelectedHintText" FontSize="11" Foreground="#777777"
-                           VerticalAlignment="Center" Text="" />
+                           VerticalAlignment="Center" Margin="8,0" Text="" />
+                <Button Grid.Column="2" Name="NewWorldButton" Content="Новый мир" Click="OnNewWorldClick"
+                        FontSize="12" Height="32" Padding="10,0" />
             </Grid>
         </Border>
 
         <!-- Карта: рендер в физических пикселях отданной площади, Viewbox подгоняет
-             под экран (поэтому поворот/ресайз не требуют пересоздавать рендерер). -->
+             под экран. Пан и зум живут внутри рендерера (см. ZoomCalculator/PanCalculator),
+             а жесты — на картинке: драг = пан, два пальца = пинч, двойной тап = сброс,
+             одиночный тап = выбор объекта под пальцем. -->
         <Border Grid.Row="1" BorderThickness="1" BorderBrush="#999999" Name="MapHost">
             <Viewbox Stretch="Uniform">
                 <Image Name="MapImage" Stretch="None" Width="800" Height="800"
@@ -23,38 +29,81 @@
             </Viewbox>
         </Border>
 
-        <!-- Панель управления -->
+        <!-- Панель управления: пауза и масштаб (кнопки — чтобы зум был доступен
+             и без жестов: на телефоне пинч иногда перехватывает система). -->
         <Border Grid.Row="2" Background="#1A1A1A" BorderThickness="0,1,0,1" BorderBrush="#333333">
             <StackPanel Orientation="Horizontal" Spacing="8" Margin="6">
                 <Button Name="PauseButton" Content="Пауза" Click="OnPauseClick"
-                        MinWidth="130" Height="40" FontSize="13" />
+                        MinWidth="120" Height="40" FontSize="13" />
+                <Button Name="ZoomOutButton" Content="−" Click="OnZoomOutClick"
+                        Width="44" Height="40" FontSize="18" />
+                <Button Name="ZoomInButton" Content="+" Click="OnZoomInClick"
+                        Width="44" Height="40" FontSize="18" />
+                <Button Name="ResetViewButton" Content="вся карта" Click="OnResetViewClick"
+                        Height="40" FontSize="12" Padding="10,0" />
             </StackPanel>
         </Border>
 
-        <!-- Список жителей + детали выбранного -->
-        <Grid Grid.Row="3" ColumnDefinitions="*,Auto" Height="230">
-            <ListBox Name="HumansList" Margin="4" Background="#151515"
-                     SelectionChanged="OnHumanSelected">
-                <ListBox.ItemTemplate>
-                    <DataTemplate x:DataType="local:HumanRow">
-                        <Grid ColumnDefinitions="*,Auto">
-                            <TextBlock Text="{Binding Name}" FontSize="13" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Grid.Column="1" Text="{Binding Position}" FontSize="10"
-                                       Foreground="#888888" VerticalAlignment="Center" Margin="6,0,0,0" />
-                        </Grid>
-                    </DataTemplate>
-                </ListBox.ItemTemplate>
-            </ListBox>
+        <!-- Компактные панели под картой: состояние мира и детали выбранного объекта.
+             Списка жителей больше нет — объект выбирается тапом по карте. -->
+        <Border Grid.Row="3" Background="#1A1A1A" BorderThickness="0,1,0,0" BorderBrush="#333333">
+            <Grid ColumnDefinitions="*,*" Margin="8,5,8,6">
+                <StackPanel>
+                    <TextBlock Text="мир" FontSize="10" Foreground="#777777" />
+                    <TextBlock Name="WorldInfoText" FontSize="10" Margin="0,2,0,0"
+                               TextWrapping="Wrap" Foreground="#CCCCCC" />
+                </StackPanel>
 
-            <StackPanel Grid.Column="1" Width="190" Margin="4">
-                <TextBlock Text="мир" FontSize="10" Foreground="#777777" />
-                <TextBlock Name="WorldInfoText" FontSize="10" Margin="0,2,0,0" TextWrapping="Wrap" />
-                <TextBlock Text="выбранный житель" FontSize="10" Foreground="#777777" Margin="0,8,0,0" />
-                <ScrollViewer Margin="0,2,0,0">
-                    <TextBlock Name="ObjectInfoText" FontSize="10" TextWrapping="Wrap" Foreground="#CCCCCC" />
-                </ScrollViewer>
-            </StackPanel>
-        </Grid>
+                <StackPanel Grid.Column="1" Margin="10,0,0,0">
+                    <TextBlock Text="выбранный объект" FontSize="10" Foreground="#777777" />
+                    <ScrollViewer MaxHeight="120" Margin="0,2,0,0">
+                        <TextBlock Name="ObjectInfoText" FontSize="10" TextWrapping="Wrap" Foreground="#CCCCCC" />
+                    </ScrollViewer>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Окно создания нового мира. На Android нет Window, поэтому это оверлей
+             внутри того же UserControl: старый мир останавливается и создаётся заново. -->
+        <Border Name="NewWorldPanel" Grid.Row="0" Grid.RowSpan="4" Grid.Column="0"
+                Background="#CC000000" IsVisible="False">
+            <Border Background="#1E1E1E" BorderBrush="#555555" BorderThickness="1" CornerRadius="6"
+                    Margin="20" Padding="14" MaxWidth="380" VerticalAlignment="Center"
+                    HorizontalAlignment="Stretch">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="Новый мир" FontSize="16" Foreground="#EEEEEE" />
+
+                    <StackPanel Spacing="3">
+                        <TextBlock Text="размер карты" FontSize="10" Foreground="#888888" />
+                        <ComboBox Name="MapSizeBox" HorizontalAlignment="Stretch" FontSize="13" />
+                    </StackPanel>
+
+                    <StackPanel Spacing="3">
+                        <TextBlock Text="жителей" FontSize="10" Foreground="#888888" />
+                        <NumericUpDown Name="HumansBox" Minimum="1" Maximum="200" Increment="1"
+                                       Value="20" FormatString="0" FontSize="13" />
+                    </StackPanel>
+
+                    <CheckBox Name="ObstaclesBox" Content="препятствия (озеро, река, лес, камни)"
+                              IsChecked="True" FontSize="12" />
+
+                    <StackPanel Spacing="3">
+                        <TextBlock Text="сид (пусто — случайный)" FontSize="10" Foreground="#888888" />
+                        <TextBox Name="SeedBox" FontSize="13" PlaceholderText="например 3034405" />
+                    </StackPanel>
+
+                    <TextBlock Name="NewWorldErrorText" FontSize="10" Foreground="#FFAAAA"
+                               TextWrapping="Wrap" IsVisible="False" />
+
+                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                        <Button Name="NewWorldCancelButton" Content="Отмена" Click="OnNewWorldCancel"
+                                Height="38" Padding="14,0" FontSize="13" />
+                        <Button Name="NewWorldCreateButton" Content="Создать" Click="OnNewWorldCreate"
+                                Classes="accent" Height="38" Padding="14,0" FontSize="13" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </Border>
 
         <!-- Если что-то падает, текст видно прямо на экране (скриншота хватит). -->
         <Border Name="ErrorBorder" Grid.Row="0" Grid.RowSpan="4" Grid.Column="0"
@@ -64,4 +113,5 @@
             </ScrollViewer>
         </Border>
     </Grid>
+    </ThemeVariantScope>
 </UserControl>

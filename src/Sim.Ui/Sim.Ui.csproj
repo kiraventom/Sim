@@ -19,4 +19,9 @@
     <ProjectReference Include="../Sim.Core/Sim.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- headless-тесты водят настоящий MainView: тап по карте, пан, зум, новый мир -->
+    <InternalsVisibleTo Include="SimHeadless" />
+  </ItemGroup>
+
 </Project>
