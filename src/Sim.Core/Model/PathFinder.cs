@@ -12,8 +12,8 @@ namespace Sim.Model;
 /// «со штрафами» — ещё и лесом/водой/рекой. Житель выбирает между ними по времени,
 /// а не по длине: идти через лес в четыре раза медленнее, чем вокруг.
 ///
-/// Сетка — общая на весь мир, поэтому буферы поиска тоже общие (поиск идёт
-/// в потоке мира, параллельных вызовов нет).
+/// Сетка — общая на весь мир, поэтому буферы поиска тоже общие: экземпляр
+/// не потокобезопасен и вызывается только из потока мира (там, где идёт Tick).
 /// </summary>
 internal sealed class PathFinder(TerrainGrid terrain)
 {
@@ -30,6 +30,12 @@ internal sealed class PathFinder(TerrainGrid terrain)
     private int[] _visit = [];
     private int _visitStamp;
     private int _size;
+
+    // Своя двоичная куча: PriorityQueue на каждый поиск выделяет массив пар,
+    // а поиски идут постоянно — для телефона это лишний мусор для GC.
+    private int[] _heapCells = [];
+    private double[] _heapKeys = [];
+    private int _heapCount;
 
     /// <summary>
     /// Найти путь. <paramref name="allowPenalties"/> = false — только обычная местность.
@@ -66,6 +72,12 @@ internal sealed class PathFinder(TerrainGrid terrain)
         return true;
     }
 
+    /// <summary>
+    /// Можно ли идти напрямую по обычной земле: быстрая проверка перед A*.
+    /// Самый частый случай — цель видно, и никакой поиск не нужен.
+    /// </summary>
+    public bool IsDirectLineClear(Point from, Point to) => IsSegmentClear(from, to, allowPenalties: false);
+
     /// <summary>Время прохода по ломаной: на каждом участке складываем длину, делённую на скорость.</summary>
     public double PathTime(IReadOnlyList<Point> points)
     {
@@ -99,15 +111,15 @@ internal sealed class PathFinder(TerrainGrid terrain)
     private List<int> Search(int startCell, int goalCell, bool allowPenalties)
     {
         var stamp = NextStamp();
-        var queue = new PriorityQueue<int, double>();
 
         _cost[startCell] = 0;
         _parent[startCell] = -1;
         _visit[startCell] = stamp;
 
-        queue.Enqueue(startCell, Heuristic(startCell, goalCell));
+        HeapReset();
+        HeapPush(startCell, Heuristic(startCell, goalCell));
 
-        while (queue.TryDequeue(out var cell, out var priority))
+        while (HeapPop(out var cell, out var priority))
         {
             var cost = _cost[cell];
 
@@ -147,7 +159,7 @@ internal sealed class PathFinder(TerrainGrid terrain)
                     _visit[next] = stamp;
                     _cost[next] = nextCost;
                     _parent[next] = cell;
-                    queue.Enqueue(next, nextCost + Heuristic(next, goalCell));
+                    HeapPush(next, nextCost + Heuristic(next, goalCell));
                 }
             }
         }
@@ -387,6 +399,80 @@ internal sealed class PathFinder(TerrainGrid terrain)
         }
 
         return best;
+    }
+
+    private void HeapReset() => _heapCount = 0;
+
+    private void HeapPush(int cell, double key)
+    {
+        if (_heapCount == _heapCells.Length)
+        {
+            var capacity = Math.Max(1024, _heapCells.Length * 2);
+            Array.Resize(ref _heapCells, capacity);
+            Array.Resize(ref _heapKeys, capacity);
+        }
+
+        var index = _heapCount++;
+        _heapCells[index] = cell;
+        _heapKeys[index] = key;
+
+        while (index > 0)
+        {
+            var parent = (index - 1) / 2;
+
+            if (_heapKeys[parent] <= _heapKeys[index])
+                break;
+
+            (_heapCells[parent], _heapCells[index]) = (_heapCells[index], _heapCells[parent]);
+            (_heapKeys[parent], _heapKeys[index]) = (_heapKeys[index], _heapKeys[parent]);
+            index = parent;
+        }
+    }
+
+    private bool HeapPop(out int cell, out double key)
+    {
+        if (_heapCount == 0)
+        {
+            cell = -1;
+            key = 0;
+            return false;
+        }
+
+        cell = _heapCells[0];
+        key = _heapKeys[0];
+
+        --_heapCount;
+
+        if (_heapCount > 0)
+        {
+            _heapCells[0] = _heapCells[_heapCount];
+            _heapKeys[0] = _heapKeys[_heapCount];
+
+            var index = 0;
+
+            while (true)
+            {
+                var left = index * 2 + 1;
+
+                if (left >= _heapCount)
+                    break;
+
+                var smallest = left;
+                var right = left + 1;
+
+                if (right < _heapCount && _heapKeys[right] < _heapKeys[left])
+                    smallest = right;
+
+                if (_heapKeys[index] <= _heapKeys[smallest])
+                    break;
+
+                (_heapCells[smallest], _heapCells[index]) = (_heapCells[index], _heapCells[smallest]);
+                (_heapKeys[smallest], _heapKeys[index]) = (_heapKeys[index], _heapKeys[smallest]);
+                index = smallest;
+            }
+        }
+
+        return true;
     }
 
     private void EnsureBuffers(int size)

@@ -110,12 +110,18 @@ internal abstract class Movable : SimObject
             if (CMP.Equals(pos, target))
                 return;
 
-            var pathBuilt = PathBuilder.TryBuildPath(pos, target, out var path);
-            if (pathBuilt)
+            var result = PathBuilder.TryBuildPath(pos, target, out var path);
+
+            if (result == PathBuildResult.Built)
             {
                 Path = path;
                 return;
             }
+
+            // на этот тик бюджет построений исчерпан — просто подождём следующего,
+            // задачу не бросаем и паузу не включаем
+            if (result == PathBuildResult.Deferred)
+                return;
 
             PathCooldown = FAILED_PATH_COOLDOWN;
             OnPathBuildFailed();

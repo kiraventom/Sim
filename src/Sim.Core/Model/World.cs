@@ -12,16 +12,18 @@ internal class World
 
     private readonly Dictionary<int, SimObject> _objects = [];
 
-    public World(ILogger<World> logger, Map map)
+    public World(ILogger<World> logger, Map map, PathBudget pathBudget)
     {
         Logger = logger;
         Map = map;
+        PathBudget = pathBudget;
         Map.HasCollision = id => _objects.TryGetValue(id, out var obj) && obj.HasCollision;
         Map.BlocksPath = id => _objects.TryGetValue(id, out var obj) && obj.BlocksPath;
     }
 
     public ILogger<World> Logger { get; }
     public Map Map { get; }
+    private PathBudget PathBudget { get; }
 
     internal IReadOnlyDictionary<int, SimObject> Objects => _objects;
 
@@ -29,6 +31,10 @@ internal class World
 
     internal void Tick()
     {
+        // маршруты строим не больше N за тик, иначе несколько одновременных поисков
+        // складываются в один рывок
+        PathBudget.BeginTick();
+
         foreach (var obj in Objects.Values)
         {
             if (obj is Movable movable)

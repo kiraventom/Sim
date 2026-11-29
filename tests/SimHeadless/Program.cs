@@ -7,6 +7,7 @@ using Avalonia.Themes.Fluent;
 using Avalonia.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Sim.Geometry;
 using Sim.Host;
 using Sim.Model;
@@ -58,6 +59,9 @@ public static class Program
 
         if (args.Contains("--probe"))
             return RunProbe();
+
+        if (args.Contains("--bench"))
+            return Bench.Run(args.Contains("--big"));
 
         var outPath = args.FirstOrDefault(a => !a.StartsWith("--")) ?? "/tmp/sim-ui.png";
 
@@ -198,6 +202,11 @@ public static class Program
         }
         while (snapshot.Humans.Count == 0 && DateTime.UtcNow < deadline);
 
+        // PathFinder держит общие буферы поиска и не потокобезопасен: в приложении его
+        // зовёт только поток мира. Поэтому на время проверок мир ставим на паузу.
+        worldHost.TogglePause();
+        Thread.Sleep(100);
+
         Results.Add("мир: " + OneLine(worldHost.GetWorldInfo()));
         Console.WriteLine($"DEBUG snapshot: obstacles={snapshot.Obstacles.Count}, humans={snapshot.Humans.Count}, buildings={snapshot.Buildings.Count}, kinds={string.Join(",", snapshot.Obstacles.Select(o => o.Kind).Distinct())}");
 
@@ -211,6 +220,10 @@ public static class Program
         Check(rivers.Count >= 5, $"река — цепочка сегментов: {rivers.Count}");
         Check(trees > 20, $"деревьев много: {trees}");
         Check(rocks > 5, $"камни есть: {rocks}");
+
+        // река обязана реально впадать в озеро: пересечение плит, а не «рядом»
+        Check(rivers.Any(river => lakes.Any(lake => Overlaps(river.Rect, lake.Rect))),
+            "река впадает в озеро (плиты пересекаются)");
 
         // --- проходимость -----------------------------------------------------
         var treeCell = snapshot.Obstacles.First(o => o.Kind == ObstacleKind.Forest);
@@ -232,16 +245,22 @@ public static class Program
             "у берега озера идти можно, но медленно");
 
         // --- правило выбора маршрута -----------------------------------------
+        // свой бюджет построений: в живом мире он квотуется по тикам, а тут меряем само правило
         var human = snapshot.Humans.FirstOrDefault();
         var humanId = human.ObjectId;
-        var builder = pathBuilders.Build(humanId);
+        var loggerFactory = host.Services.GetRequiredService<ILoggerFactory>();
+        var builder = new PathBuilder(
+            loggerFactory.CreateLogger<PathBuilder>(),
+            finder,
+            new PathBudget(),
+            humanId);
 
         var from = new Point(0.05, 0.05);
         var to = new Point(0.95, 0.95);
 
         var hasClean = finder.TryFind(from, to, false, out _, out var cleanTime);
         var hasCosted = finder.TryFind(from, to, true, out _, out var costedTime);
-        var built = builder.TryBuildPath(from, to, out var path);
+        var built = builder.TryBuildPath(from, to, out var path) == PathBuildResult.Built;
 
         Check(built, "маршрут через карту построился");
         Check(hasCosted, "маршрут со штрафами есть");
@@ -251,33 +270,21 @@ public static class Program
 
         Results.Add($"маршрут: чистый {(hasClean ? cleanTime.ToString("0.000") : "нет")}, со штрафами {costedTime:0.000}, выбран {chosenTime:0.000}");
 
-        if (Environment.GetEnvironmentVariable("SIM_DEBUG_PATH") == "1")
+        if (built)
         {
-            Console.WriteLine($"DEBUG chosen: time={chosenTime:0.000} nodes={Nodes(path).Count()} first={Nodes(path).First()} last={Nodes(path).Last()}");
-
-            foreach (var (label, penalties) in new[] { ("clean", false), ("costed", true) })
-            {
-                if (!finder.TryFind(from, to, penalties, out var p2, out var t2) || p2 is null)
-                    continue;
-
-                var nodes = Nodes(p2).ToList();
-                Console.WriteLine($"DEBUG {label}: time={t2:0.000} nodes={nodes.Count}");
-                Console.WriteLine($"DEBUG {label}: pick={p2.TargetPoint}");
-                for (int i = 1; i < nodes.Count; ++i)
-                {
-                    var length = (nodes[i] - nodes[i - 1]).Length;
-                    var mid = nodes[i - 1] + (nodes[i] - nodes[i - 1]) * 0.5;
-                    Console.WriteLine($"   {nodes[i - 1]} -> {nodes[i]} len={length:0.000} speedMid={terrain.GetSpeedFactor(mid):0.00}");
-                }
-            }
+            Check(expectCosted ? Near(chosenTime, costedTime, 0.02) : Near(chosenTime, cleanTime, 0.02),
+                expectCosted ? "выбран маршрут со штрафами" : "выбран чистый маршрут");
         }
-
-        Check(expectCosted ? Near(chosenTime, costedTime, 0.02) : Near(chosenTime, cleanTime, 0.02),
-            expectCosted ? "выбран маршрут со штрафами" : "выбран чистый маршрут");
+        else
+        {
+            Check(false, "маршрут не построился, правило проверить нельзя");
+        }
 
         Results.Add("детали жителя:\n" + Indent(worldHost.GetInfo(humanId)));
 
         // --- плавность движения ----------------------------------------------
+        worldHost.TogglePause();   // снова пускаем мир: дальше смотрим, как житель ходит
+
         var track = TrackHuman(worldHost, humanId, TimeSpan.FromSeconds(3));
         Results.Add("шаги жителя (клеток/с): " + string.Join(" ", track.Speeds.Select(s => s.ToString("0"))));
 
@@ -384,6 +391,9 @@ public static class Program
     }
 
     private static bool Near(double a, double b, double tolerance = 0.001) => Math.Abs(a - b) <= tolerance;
+
+    private static bool Overlaps(Sim.Geometry.RectI a, Sim.Geometry.RectI b)
+        => a.Left < b.Right && a.Right > b.Left && a.Top < b.Bottom && a.Bottom > b.Top;
 
     private static List<HumanRow> Rows(ListBox list)
         => (list.ItemsSource as IEnumerable<HumanRow>)?.ToList() ?? [];

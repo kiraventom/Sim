@@ -6,7 +6,7 @@ internal class House : Building
 {
     public Human Owner { get; private set; }
 
-    public House(int id) : base(id, new Size(0.05, 0.05))
+    public House(int id) : base(id, new Size(0.03, 0.03))
     {
     }
 

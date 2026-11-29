@@ -117,65 +117,115 @@ internal sealed class LandscapeGenerator
 
     private LandscapeItem CreateRiver(LandscapeItem lake)
     {
-        var target = lake.FlowTarget;
-
+        // русло обязано реально упереться в воду: раньше конец проверялся по габариту
+        // озера, а в углах габарита воды нет — река заканчивалась «в воздухе»
         for (int attempt = 0; attempt < 30; ++attempt)
         {
             var start = RandomBorderPoint();
-            var distance = (target - start).Length;
+            var distance = (lake.FlowTarget - start).Length;
 
             if (distance < 0.35)
                 continue;
 
-            var direction = (target - start).Normalize();
-            var normal = new Point(-direction.Y, direction.X);
-            var amplitude = RND.Double(0.03, 0.075);
-            var frequency = RND.Double(0.8, 1.8);
-            var width = RND.Double(0.014, 0.024);
-            var steps = Math.Clamp((int)Math.Ceiling(distance / (width * 0.7)), 8, 48);
+            var parts = BuildRiverChain(start, lake, RND.Double(0.03, 0.075), RND.Double(0.8, 1.8), RND.Double(0.014, 0.024));
 
-            var parts = new List<Rect>();
-
-            for (int i = 0; i <= steps; ++i)
-            {
-                var t = (double)i / steps;
-
-                // огибающая обнуляет извивы у обоих концов: река стартует с края карты
-                // и входит в озеро, а не извивается уже внутри него
-                var envelope = Math.Sin(Math.PI * t);
-                var lateral = Math.Sin(t * Math.PI * frequency) * amplitude * envelope;
-                var center = start + direction * (distance * t) + normal * lateral;
-
-                var size = width * RND.Double(0.9, 1.15);
-                parts.Add(ClampEdges(new Rect(center, new Size(size, size))));
-
-                // дошли до озера — дальше русло не нужно
-                if (i > 2 && lake.Bounds.Contains(center))
-                    break;
-            }
-
-            var sawWater = false;
-
-            foreach (var part in parts)
-                sawWater |= lake.Bounds.Contains(part.Pos);
-
-            if (!sawWater)
+            if (!ReachesWater(lake, parts[^1]))
                 continue;
 
-            var bounds = Rect.Union(parts);
-
-            if (!IsInsideMap(bounds, allowEdge: true))
-                continue;
-
-            _taken.Add(bounds);
-            return new LandscapeItem(ObstacleKind.River, parts.ToArray(), target);
+            var item = new LandscapeItem(ObstacleKind.River, [.. parts], lake.FlowTarget);
+            _taken.Add(item.Bounds);
+            return item;
         }
 
-        // не нашлось места под реку — короткий ручей от ближайшего края к озеру
-        var point = lake.Bounds.Center;
-        var fallback = new[] { new Rect(new Point(point.X, Math.Max(0.02, lake.Bounds.Top - 0.03)), new Size(0.02, 0.02)) };
-        _taken.Add(fallback[0]);
-        return new LandscapeItem(ObstacleKind.River, fallback, target);
+        // не нашлось извилистого варианта — протока по прямой от ближайшего края
+        var fallbackStart = ClosestBorderPoint(lake.FlowTarget);
+        var fallback = BuildRiverChain(fallbackStart, lake, 0.02, 1.0, 0.018);
+        var fallbackItem = new LandscapeItem(ObstacleKind.River, [.. fallback], lake.FlowTarget);
+        _taken.Add(fallbackItem.Bounds);
+        return fallbackItem;
+    }
+
+    /// <summary>Русло от точки на краю карты до воды: извивы плюс гарантированная достройка до озера.</summary>
+    private static List<Rect> BuildRiverChain(Point start, LandscapeItem lake, double amplitude, double frequency, double width)
+    {
+        var target = lake.FlowTarget;
+        var delta = target - start;
+        var distance = delta.Length;
+        var direction = delta.Normalize();
+        var normal = new Point(-direction.Y, direction.X);
+
+        var steps = Math.Clamp((int)Math.Ceiling(distance / (width * 0.7)), 8, 48);
+        var stepLength = distance / steps;
+
+        var parts = new List<Rect>();
+
+        for (int i = 0; i <= steps; ++i)
+        {
+            var t = (double)i / steps;
+
+            // огибающая обнуляет извивы на концах: река стартует с края карты
+            // и входит в озеро, а не извивается уже внутри него
+            var lateral = Math.Sin(t * Math.PI * frequency) * amplitude * Math.Sin(Math.PI * t);
+            var center = start + direction * (distance * t) + normal * lateral;
+            var size = width * RND.Double(0.9, 1.15);
+
+            parts.Add(ClampEdges(new Rect(center, new Size(size, size))));
+
+            if (ReachesWater(lake, parts[^1]) && i > 2)
+                break;
+        }
+
+        // извивы могли увести русло мимо воды — достраиваем короткий участок к центру озера
+        for (int guard = 0; guard < 80 && !ReachesWater(lake, parts[^1]); ++guard)
+        {
+            var from = parts[^1].Pos;
+            var toCenter = (target - from).Normalize();
+            var next = from + toCenter * Math.Max(stepLength, width * 0.6);
+
+            parts.Add(ClampEdges(new Rect(next, new Size(width, width))));
+        }
+
+        return parts;
+    }
+
+    /// <summary>Есть ли у русского сегмента общая площадь с водой озера.</summary>
+    private static bool ReachesWater(LandscapeItem lake, Rect rect)
+    {
+        foreach (var part in lake.Parts)
+        {
+            if (part.Intersects(rect))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Ближайшая к точке точка края карты.</summary>
+    private static Point ClosestBorderPoint(Point point)
+    {
+        var candidates = new[]
+        {
+            new Point(0.001, point.Y),
+            new Point(0.999, point.Y),
+            new Point(point.X, 0.001),
+            new Point(point.X, 0.999),
+        };
+
+        var best = candidates[0];
+        var bestDistance = double.MaxValue;
+
+        foreach (var candidate in candidates)
+        {
+            var distance = (point - candidate).Length;
+
+            if (distance >= bestDistance)
+                continue;
+
+            bestDistance = distance;
+            best = candidate;
+        }
+
+        return best;
     }
 
     private List<LandscapeItem> CreateForest(int treesCount)

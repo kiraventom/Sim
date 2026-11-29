@@ -111,7 +111,9 @@ internal class Map
             return false;
         }
 
-        Logger.LogTrace("Changed {Id} pos from {Old} to {New}, {Offset}", id, oldRect.Pos, newRect.Pos, offset);
+        // горячий путь: без аргументов на бокс, если трассировка выключена
+        if (Logger.IsEnabled(LogLevel.Trace))
+            Logger.LogTrace("Changed {Id} pos from {Old} to {New}, {Offset}", id, oldRect.Pos, newRect.Pos, offset);
 
         for (int r = oldGrid.Top; r <= oldGrid.Bottom; ++r)
         {

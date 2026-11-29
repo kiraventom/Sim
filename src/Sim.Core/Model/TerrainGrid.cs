@@ -33,7 +33,9 @@ internal sealed class TerrainGrid(World world, Map map, WorldSettings settings)
     /// <summary>Пересчитать местность. Вызывается после расстановки объектов.</summary>
     public void Build()
     {
-        _size = Math.Clamp(Math.Min(settings.MapWidth, settings.MapHeight), 256, 512);
+        // 320 клеток по стороне: этого хватает на деревья (3+ клетки) и полосу берега,
+        // а A* по 320×320 в 2.5 раза дешевле, чем по 512×512
+        _size = Math.Clamp(Math.Min(settings.MapWidth, settings.MapHeight), 256, 320);
         _speed = new byte[_size * _size];
         Array.Fill(_speed, FREE);
         _rivers.Clear();

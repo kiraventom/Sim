@@ -103,6 +103,7 @@ public class HostBuilder
             .AddSingleton<World>()
             .AddSingleton<TerrainGrid>()
             .AddSingleton<PathFinder>()
+            .AddSingleton<PathBudget>()
             .AddSingleton<PathBuilderFactory>()
             .AddSingleton<ObjectInfoBuilder>()
             .AddSingleton<EntityBuilder>()
