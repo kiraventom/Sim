@@ -275,7 +275,125 @@ internal sealed class PathFinder(TerrainGrid terrain)
         if (IsSegmentClear(last, to, options))
             raw.Add(to);
 
-        return Smooth(Compress(raw), field, options, nominalStep);
+        // переход через воду делаем прямым и поперёк русла до сглаживания: на клеточном
+        // пути берега рядом, и замена «мокрого» участка на две точки проходит проверку
+        // видимости. Иначе снос тащит жителя вдоль реки и он застревает.
+        var normalized = NormalizeCrossings(Compress(raw), options);
+
+        return Smooth(normalized, field, options, nominalStep);
+    }
+
+    /// <summary>
+    /// Переход через реку делаем явным: одна точка на берегу перед водой, одна — сразу после,
+    /// между ними прямой отрезок ровно поперёк русла.
+    ///
+    /// Зачем: сетка A* восьмисвязная, угол кратен 45°, да ещё сглаживание соединяло берега
+    /// по кратчайшему видимому отрезку. В итоге житель входил в воду под острым углом к
+    /// течению, и снос тащил его вдоль русла — он «застревал», не двигаясь к цели.
+    /// Прямой перпендикуляр — это минимум времени в воде.
+    /// </summary>
+    private List<Point> NormalizeCrossings(List<Point> points, PathOptions options)
+    {
+        if (points.Count < 3)
+            return points;
+
+        var result = new List<Point>(points.Count + 2);
+        var index = 0;
+
+        while (index < points.Count)
+        {
+            if (terrain.DriftAt(points[index]).IsZero())
+            {
+                result.Add(points[index]);
+                ++index;
+                continue;
+            }
+
+            // нашли участок внутри воды
+            var start = index;
+            var end = index;
+
+            while (end + 1 < points.Count && !terrain.DriftAt(points[end + 1]).IsZero())
+                ++end;
+
+            // вода начинается с самого старта или не кончается до цели — тут нормализовать нечего
+            if (start == 0 || end == points.Count - 1)
+            {
+                for (int i = start; i <= end; ++i)
+                    result.Add(points[i]);
+
+                index = end + 1;
+                continue;
+            }
+
+            var entry = points[start - 1];
+            var exit = points[end + 1];
+            var flow = terrain.DriftAt(points[(start + end) / 2]).Normalize();
+            var across = new Point(-flow.Y, flow.X);
+
+            var crossing = exit - entry;
+            var acrossPart = crossing.X * across.X + crossing.Y * across.Y;
+            var alongPart = crossing.X * flow.X + crossing.Y * flow.Y;
+
+            // русло пройдено не поперёк (шли вдоль воды) — оставляем как есть
+            if (Math.Abs(acrossPart) < Math.Abs(alongPart) * 0.5)
+            {
+                for (int i = start; i <= end; ++i)
+                    result.Add(points[i]);
+
+                index = end + 1;
+                continue;
+            }
+
+            if (acrossPart < 0)
+                across = new Point(-across.X, -across.Y);
+
+            var middle = points[(start + end) / 2];
+            var bankA = WalkOutOfWater(middle, new Point(-across.X, -across.Y));
+            var bankB = WalkOutOfWater(middle, across);
+
+            var before = start >= 2 ? points[start - 2] : Point.INVALID;
+            var after = end + 2 < points.Count ? points[end + 2] : Point.INVALID;
+
+            var fits = !bankA.IsInvalid() && !bankB.IsInvalid()
+                       && IsSegmentClear(bankA, bankB, options)
+                       && (before.IsInvalid() || IsSegmentClear(before, bankA, options))
+                       && (after.IsInvalid() || IsSegmentClear(bankB, after, options));
+
+            if (!fits)
+            {
+                for (int i = start; i <= end; ++i)
+                    result.Add(points[i]);
+
+                index = end + 1;
+                continue;
+            }
+
+            result.Add(bankA);
+            result.Add(bankB);
+            index = end + 1;
+        }
+
+        return result;
+    }
+
+    /// <summary>Шаг от точки в направлении до выхода из воды плюс запас на берегу.</summary>
+    private Point WalkOutOfWater(Point from, Point direction)
+    {
+        var point = from;
+        var step = terrain.CellSize;
+
+        // до берега
+        for (int i = 0; i < 4 * _size && !terrain.DriftAt(point).IsZero(); ++i)
+            point += direction * step;
+
+        // и ещё немного, чтобы точка была точно на суше, а не на кромке
+        point += direction * (step * 2);
+
+        if (!terrain.IsPassable(point))
+            return Point.INVALID;
+
+        return point;
     }
 
     /// <summary>Выкидываем узлы, которые стоят на прямой между соседями.</summary>

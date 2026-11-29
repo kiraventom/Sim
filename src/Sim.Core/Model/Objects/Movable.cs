@@ -112,6 +112,14 @@ internal abstract class Movable : SimObject
     {
     }
 
+    /// <summary>Безопасен ли прямой шаг к цели: не в воду и не в непроходимое.</summary>
+    private bool CanWalkStraight(Point pos, Point target)
+    {
+        var next = pos + MovementPlanner.GetDirectOffset(pos, target, Speed);
+
+        return Terrain.IsPassable(next) && Terrain.DriftAt(next).IsZero();
+    }
+
     private void UpdateProfile(Point pos)
     {
         if (PathCooldown > 0)
@@ -144,8 +152,12 @@ internal abstract class Movable : SimObject
         switch (profile.Kind)
         {
             case PathProfileKind.Pending:
-                // бюджет построений на этот тик исчерпан: идём напрямую (это ровно то,
-                // что делал старый код), а на следующем тике спланируем нормально
+                // бюджет построений на этот тик исчерпан. Прямой шаг делаем, только если он
+                // не ведёт в воду: идти «наугад» в реку — это ровно то, из-за чего житель
+                // раньше застревал в течении и не мог оттуда выбраться
+                if (!CanWalkStraight(pos, target))
+                    return;
+
                 Profile = new PathProfile(PathProfileKind.Pending, Path.FromPoints([pos, target])) { IsProvisional = true };
                 return;
 

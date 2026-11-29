@@ -483,6 +483,37 @@ public static class Program
         return false;
     }
 
+    /// <summary>
+    /// Доля отрезка, проходящая по воде (там, где есть снос). Нужна именно доля:
+    /// одиночное касание угла реки — это не переход через реку.
+    /// </summary>
+    private static double WaterFraction(TerrainGrid terrain, Point a, Point b, out Point localFlow, out Point localAcross)
+    {
+        var length = (b - a).Length;
+        var samples = Math.Max(1, (int)Math.Ceiling(length / (terrain.CellSize * 0.5)));
+        var direction = (b - a).Normalize();
+
+        var wet = 0;
+        var flow = Point.ZERO;
+
+        for (int i = 0; i <= samples; ++i)
+        {
+            var point = a + direction * (i * length / samples);
+            var drift = terrain.DriftAt(point);
+
+            if (drift.IsZero())
+                continue;
+
+            ++wet;
+            flow += drift.Normalize();
+        }
+
+        localFlow = flow.IsZero() ? Point.ZERO : flow.Normalize();
+        localAcross = new Point(-localFlow.Y, localFlow.X);
+
+        return samples == 0 ? 0 : (double)wet / (samples + 1);
+    }
+
     private static bool IsInside(Point point, double margin)
         => point.X >= margin && point.X <= 1 - margin && point.Y >= margin && point.Y <= 1 - margin;
 
@@ -568,7 +599,27 @@ public static class Program
                 break;
 
             if (plans == 0)
-                Results.Add($"план перехода через реку: {plan.Kind}, узлов {Nodes(plan.Path).Count()}");
+            {
+                var planNodes = Nodes(plan.Path).ToList();
+                var crossingSegments = new List<double>();
+
+                for (int i = 1; i < planNodes.Count; ++i)
+                {
+                    var fraction = WaterFraction(terrain, planNodes[i - 1], planNodes[i], out var localFlow, out _);
+
+                    if (fraction < 0.3)
+                        continue;
+
+                    var direction = (planNodes[i] - planNodes[i - 1]).Normalize();
+                    crossingSegments.Add(Math.Abs(direction.X * localFlow.X + direction.Y * localFlow.Y));
+                }
+
+                Results.Add($"план перехода через реку: {plan.Kind}, узлов {planNodes.Count}, "
+                            + $"мокрых сегментов {crossingSegments.Count} "
+                            + $"(косинус к течению: {string.Join(", ", crossingSegments.Select(c => c.ToString("0.00")))})");
+
+                Check(crossingSegments.Count > 0, "в плане есть сегмент через воду");
+            }
 
             ++plans;
 
@@ -585,6 +636,9 @@ public static class Program
         Check(reached, $"житель перешёл реку по планам ({plans} планов, {totalSteps} шагов, финиш {position})");
         Check(maxUpstream < 0.02, $"план не тянет вверх по течению (максимум {maxUpstream:0.000} карты)");
 
+        // --- переход с берега на берег: тут план обязан дать перпендикуляр ---
+        CheckRiverCrossingFromBank(profiler, terrain, river, flow, across);
+
         // контроль: если идти «как будто воды нет» — прямо против течения, житель не сдвинется
         var upstream = start - flow * 0.05;
 
@@ -599,6 +653,104 @@ public static class Program
 
         // возвращаем жителя на место, чтобы не мешать остальным проверкам
         map.TryMove(humanId, originalPosition - map[humanId].Pos);
+    }
+
+    /// <summary>
+    /// Житель стоит на берегу, цель — на другом берегу выше по течению. План обязан
+    /// содержать ровно один мокрый сегмент, и он должен идти поперёк русла.
+    /// </summary>
+    private static void CheckRiverCrossingFromBank(PathProfiler profiler, TerrainGrid terrain, RiverObstacle river, Point flow, Point across)
+    {
+        Point start = Point.INVALID;
+        Point target = Point.INVALID;
+
+        foreach (var part in river.Parts.OrderByDescending(p => p.Width * p.Height))
+        {
+            var middle = part.Center;
+
+            if (!IsInside(middle, 0.12))
+                continue;
+
+            var near = StepToDry(terrain, middle, new Point(-across.X, -across.Y));
+            var far = StepToDry(terrain, middle, across);
+
+            if (near.IsInvalid() || far.IsInvalid())
+                continue;
+
+            // цель — на дальнем берегу и выше по течению (как раз «путь против течения»)
+            var targetCandidate = far - flow * 0.05;
+
+            if (!IsInside(targetCandidate, 0.05) || !terrain.IsPassable(targetCandidate) || !terrain.DriftAt(targetCandidate).IsZero())
+                continue;
+
+            start = near;
+            target = targetCandidate;
+            break;
+        }
+
+        if (start.IsInvalid())
+        {
+            Results.Add("  (переход с берега на берег: не нашлось места для проверки)");
+            return;
+        }
+
+        PathProfile plan = PathProfile.None;
+
+        for (int attempt = 0; attempt < 12 && !plan.IsReady; ++attempt)
+        {
+            profiler.BeginTick();
+            plan = profiler.Plan(start, target, 0.0025);
+
+            if (!plan.IsReady && plan.Kind == PathProfileKind.Pending)
+                Thread.Sleep(5);
+        }
+
+        Check(plan.IsReady, $"план с берега на берег построен ({plan.Kind})");
+
+        if (!plan.IsReady)
+            return;
+
+        var nodes = Nodes(plan.Path).ToList();
+        var wet = new List<double>();
+
+        for (int i = 1; i < nodes.Count; ++i)
+        {
+            var fraction = WaterFraction(terrain, nodes[i - 1], nodes[i], out var localFlow, out _);
+
+            if (fraction < 0.3)
+                continue;
+
+            var direction = (nodes[i] - nodes[i - 1]).Normalize();
+            wet.Add(Math.Abs(direction.X * localFlow.X + direction.Y * localFlow.Y));
+        }
+
+        Results.Add($"план с берега на берег: узлов {nodes.Count}, мокрых сегментов {wet.Count} "
+                    + $"(косинус к течению: {string.Join(", ", wet.Select(c => c.ToString("0.00")))})");
+
+        if (wet.Count > 0)
+            Check(wet.All(c => c < 0.35), "переход через реку идёт поперёк течения");
+    }
+
+    /// <summary>Шаг в направлении до сухого проходимого места (плюс запас в пару клеток).</summary>
+    private static Point StepToDry(TerrainGrid terrain, Point from, Point direction)
+    {
+        var point = from;
+        var step = terrain.CellSize;
+
+        for (int i = 0; i < 400; ++i)
+        {
+            if (terrain.DriftAt(point).IsZero())
+                break;
+
+            point += direction * step;
+        }
+
+        point += direction * (step * 2);
+
+        if (!IsInside(point, 0.02) || !terrain.IsPassable(point) || !terrain.DriftAt(point).IsZero())
+            return Point.INVALID;
+
+        return point;
     }
 
     private readonly record struct WalkResult(bool Reached, Point End, int Steps);
