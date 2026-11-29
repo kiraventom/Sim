@@ -27,7 +27,7 @@ public partial class MainView : UserControl
     /// Мир для телефона задаётся здесь: аргументов командной строки на Android нет.
     /// 1000×1000 — это единицы измерения («клетки»), сам мир нормализованный [0..1]².
     /// </summary>
-    private static readonly WorldSettings Settings = new(HumansCount: 12, ObstaclesCount: 160, MapWidth: 1000, MapHeight: 1000);
+    private static readonly WorldSettings Settings = new(HumansCount: 20, ObstaclesCount: 160, MapWidth: 1000, MapHeight: 1000);
 
     private MapRenderer MapRenderer;
 

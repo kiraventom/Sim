@@ -16,7 +16,7 @@ internal sealed class LakeObstacle(int id, IReadOnlyList<Rect> parts) : Obstacle
 
     public override bool IsPassable => true;
 
-    public override double GetSpeedFactor(Point point) => TerrainRules.WaterSpeedFactor;
+    public override double SpeedFactorAt(Point point) => TerrainRules.WaterSpeedFactor;
 
     /// <summary>Ширина мелководья: доля от размера самого озера, а не от карты.</summary>
     public double ShoreBandWidth => Math.Clamp(Size.Width * TerrainRules.LakeShoreBandRatio, TerrainRules.LakeShoreBandMin, TerrainRules.LakeShoreBandMax);

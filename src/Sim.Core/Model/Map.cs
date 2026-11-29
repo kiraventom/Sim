@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using Sim.Geometry;
+using Sim.Model.Objects;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -30,6 +31,12 @@ internal class Map
     /// Проставляется из WorldHost после расчёта <see cref="TerrainGrid"/>.
     /// </summary>
     public Func<Rect, bool> CanStand { get; set; } = _ => true;
+
+    /// <summary>
+    /// Объект по id. Ставит World: карта хранит только прямоугольники, а типы объектов
+    /// нужны местности и рендеру.
+    /// </summary>
+    public Func<int, SimObject> ResolveObject { get; set; } = _ => null;
 
     public Rect this[int id] => Rects.TryGetValue(id, out var rect) ? rect : Rect.INVALID;
 

@@ -12,7 +12,7 @@ namespace Sim.Model.Objects.Obstacles;
 /// Тип (наследник) задаёт цвет и проходимость: камень не проходим, лес проходим
 /// с сильным замедлением, озеро — только по берегу, река — со сносом по течению.
 /// </summary>
-internal abstract class Obstacle : SimObject
+internal abstract class Obstacle : SimObject, ICostField
 {
     private readonly Rect[] _parts;
 
@@ -36,10 +36,10 @@ internal abstract class Obstacle : SimObject
     public abstract bool IsPassable { get; }
 
     /// <summary>Множитель скорости в точке (1 — обычная, 0 — пройти нельзя).</summary>
-    public abstract double GetSpeedFactor(Point point);
+    public abstract double SpeedFactorAt(Point point);
 
     /// <summary>Снос течением за тик в этой точке, в долях карты.</summary>
-    public virtual Point GetDrift(Point point) => Point.ZERO;
+    public virtual Point DriftAt(Point point) => Point.ZERO;
 
     public bool Contains(Point point)
     {

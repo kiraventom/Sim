@@ -5,91 +5,114 @@ namespace Sim.Model.Objects;
 
 internal abstract class Movable : SimObject
 {
-    /// <summary>Сколько раз пробуем построить путь за тик, прежде чем оставить объект на месте.</summary>
-    private const int MAX_PATH_BUILD_ATTEMPTS = 1;
-
     /// <summary>Пауза в тиках после неудачи: зажатому в углу не надо пересобирать путь 60 раз в секунду.</summary>
     private const int FAILED_PATH_COOLDOWN = 10;
 
-    private int PathCooldown;
+    /// <summary>Сколько тиков полной неподвижности считаем застреванием.</summary>
+    private const int STILL_LIMIT = 10;
 
-    private PathBuilder PathBuilder { get; }
+    /// <summary>
+    /// Сколько тиков без приближения к узлу — тоже застревание: в реке с сильным течением
+    /// житель может «кружить» вокруг узла, двигаясь, но не приближаясь.
+    /// </summary>
+    private const int NO_APPROACH_LIMIT = 90;
+
+    private int PathCooldown;
+    private Point? LastTargetPoint;
+    private Point? LastPosition;
+    private double LastTargetDistance;
+    private int StillTicks;
+    private int NoApproachTicks;
+
+    private PathProfiler Profiler { get; }
     private TerrainGrid Terrain { get; }
+
+    /// <summary>Текущий план движения. Ставится на паузу, если на тик не хватило бюджета поиска.</summary>
+    private PathProfile Profile { get; set; } = PathProfile.None;
 
     public override bool HasCollision { get; } = false;
 
-    public Movable(PathBuilderFactory pathBuilderFactory, TerrainGrid terrain, int id, Size size) : base(id, size)
+    public Movable(PathProfiler profiler, TerrainGrid terrain, int id, Size size) : base(id, size)
     {
+        Profiler = profiler;
         Terrain = terrain;
-        PathBuilder = pathBuilderFactory.Build(Id);
     }
 
     public double Speed { get; protected init; }
 
-    public Path Path { get; private set; }
+    public Path Path => Profile.Path;
 
     public Point GetMoveOffset(Point pos)
     {
-        UpdatePath(pos);
+        UpdateProfile(pos);
 
         if (Path is null)
             return Point.ZERO;
 
-        return GetTerrainAwareOffset(pos, Path.TargetPoint);
+        var target = Path.TargetPoint;
+
+        if (WentNowhere(pos, target))
+            return Point.ZERO;
+
+        return MovementPlanner.Step(Terrain, pos, target, Speed);
     }
-
-    internal Point GetDirectMoveOffset(Point pos, Point targetPos)
-    {
-        var traj = targetPos - pos;
-        var direction = traj.Normalize();
-
-        var offset = (direction * Speed);
-
-        if (offset.Length >= traj.Length)
-            offset = traj;
-
-        return offset;
-    }
-
-    protected abstract Point GetNewTarget();
 
     /// <summary>
-    /// Шаг не удался (упёрлись в стену). Путь считаем несбывшимся: со следующего тика
-    /// житель перестроит его от того места, где реально стоит.
+    /// Проверка «стоим на месте»: если к текущему узлу не приближаемся NO_PROGRESS_LIMIT тиков
+    /// (снос смывает, упёрлись, ждём бюджет), план пересобираем — стоять навсегда житель не должен.
+    /// </summary>
+    private bool WentNowhere(Point pos, Point target)
+    {
+        var distance = (target - pos).Length;
+
+        if (LastTargetPoint is null || !CMP.Equals(LastTargetPoint.Value, target))
+        {
+            LastTargetPoint = target;
+            LastTargetDistance = distance;
+            LastPosition = pos;
+            StillTicks = 0;
+            NoApproachTicks = 0;
+            return false;
+        }
+
+        // не сдвинулись вообще (упёрлись, ждём бюджет, стоим)
+        StillTicks = CMP.Equals(pos, LastPosition!.Value, Speed * 0.02) ? StillTicks + 1 : 0;
+
+        // двигаемся, но к узлу не приближаемся (снос кружит вокруг)
+        NoApproachTicks = distance < LastTargetDistance - Speed * 0.1 ? 0 : NoApproachTicks + 1;
+
+        LastTargetDistance = distance;
+        LastPosition = pos;
+
+        if (StillTicks < STILL_LIMIT && NoApproachTicks < NO_APPROACH_LIMIT)
+            return false;
+
+        StillTicks = 0;
+        NoApproachTicks = 0;
+        LastTargetPoint = null;
+        Profile = PathProfile.None;
+        PathCooldown = FAILED_PATH_COOLDOWN;
+        return true;
+    }
+
+    /// <summary>
+    /// Шаг не удался (упёрлись в стену). План считаем несбывшимся: со следующего тика
+    /// житель спланирует заново от того места, где реально стоит.
     /// </summary>
     public void OnMoveBlocked()
     {
-        Path = null;
+        Profile = PathProfile.None;
         PathCooldown = FAILED_PATH_COOLDOWN;
     }
+
+    protected abstract Point GetNewTarget();
 
     /// <summary>Вызывается, когда путь к цели не построился: задача, скорее всего, недостижима.</summary>
     protected virtual void OnPathBuildFailed()
     {
     }
 
-    /// <summary>
-    /// Шаг с учётом местности: в лесу медленнее, в реке медленнее и сносит течением.
-    /// Отдельно следим, чтобы снос не протащил жителя мимо узла пути — иначе он будет
-    /// дрожать вокруг узла и никогда не дойдёт.
-    /// </summary>
-    private Point GetTerrainAwareOffset(Point pos, Point target)
-    {
-        var offset = Terrain.Apply(pos, GetDirectMoveOffset(pos, target));
-
-        var toTarget = target - pos;
-        var length = toTarget.Length;
-
-        if (length <= 0)
-            return Point.ZERO;
-
-        var direction = toTarget.Normalize();
-        var along = offset.X * direction.X + offset.Y * direction.Y;
-
-        return along >= length ? toTarget : offset;
-    }
-
-    private void UpdatePath(Point pos)
+    private void UpdateProfile(Point pos)
     {
         if (PathCooldown > 0)
         {
@@ -97,34 +120,43 @@ internal abstract class Movable : SimObject
             return;
         }
 
-        Path?.UpdateTarget(pos);
+        if (Profile.IsProvisional)
+            Profile = PathProfile.None;
 
-        if (Path is { IsCovered: false })
+        if (Profile.IsReady)
+        {
+            Path.UpdateTarget(pos);
+
+            if (!Path.IsCovered)
+                return;
+
+            // дошли до конца: план исполнен, следующий тик спланирует дальше
+            Profile = PathProfile.None;
+        }
+
+        var target = GetNewTarget();
+
+        if (CMP.Equals(pos, target))
             return;
 
-        Path = null;
+        var profile = Profiler.Plan(pos, target, Speed);
 
-        for (int attempt = 0; attempt < MAX_PATH_BUILD_ATTEMPTS && Path is null; ++attempt)
+        switch (profile.Kind)
         {
-            var target = GetNewTarget();
-            if (CMP.Equals(pos, target))
+            case PathProfileKind.Pending:
+                // бюджет построений на этот тик исчерпан: идём напрямую (это ровно то,
+                // что делал старый код), а на следующем тике спланируем нормально
+                Profile = new PathProfile(PathProfileKind.Pending, Path.FromPoints([pos, target])) { IsProvisional = true };
                 return;
 
-            var result = PathBuilder.TryBuildPath(pos, target, out var path);
-
-            if (result == PathBuildResult.Built)
-            {
-                Path = path;
-                return;
-            }
-
-            // на этот тик бюджет построений исчерпан — просто подождём следующего,
-            // задачу не бросаем и паузу не включаем
-            if (result == PathBuildResult.Deferred)
+            case PathProfileKind.Failed:
+                PathCooldown = FAILED_PATH_COOLDOWN;
+                OnPathBuildFailed();
                 return;
 
-            PathCooldown = FAILED_PATH_COOLDOWN;
-            OnPathBuildFailed();
+            default:
+                Profile = profile;
+                return;
         }
     }
 }

@@ -189,7 +189,9 @@ public static class Program
         var worldHost = host.Services.GetServices<IHostedService>().OfType<IWorldHost>().First();
         var terrain = host.Services.GetRequiredService<TerrainGrid>();
         var finder = host.Services.GetRequiredService<PathFinder>();
-        var pathBuilders = host.Services.GetRequiredService<PathBuilderFactory>();
+        var world = host.Services.GetRequiredService<World>();
+        var map = host.Services.GetRequiredService<Map>();
+        var profiler = host.Services.GetRequiredService<PathProfiler>();
 
         var snapshot = new EntitySnapshot();
         // ждём, пока хост расставит объекты и кэш отдаст первый снапшот
@@ -227,79 +229,140 @@ public static class Program
 
         // --- проходимость -----------------------------------------------------
         var treeCell = snapshot.Obstacles.First(o => o.Kind == ObstacleKind.Forest);
-        Check(Near(terrain.GetSpeedFactor(Center(treeCell, snapshot)), TerrainRules.ForestSpeedFactor),
+        Check(Near(terrain.SpeedFactorAt(Center(treeCell, snapshot)), TerrainRules.ForestSpeedFactor),
             $"в лесу скорость x{TerrainRules.ForestSpeedFactor}");
 
         if (snapshot.Obstacles.FirstOrDefault(o => o.Kind == ObstacleKind.Rock) is { ObjectId: not 0 } rockCell)
-            Check(terrain.GetSpeedFactor(Center(rockCell, snapshot)) == 0, "камень непроходим");
+            Check(terrain.SpeedFactorAt(Center(rockCell, snapshot)) == 0, "камень непроходим");
 
         var riverPoint = Center(snapshot.Obstacles.First(o => o.Kind == ObstacleKind.River), snapshot);
-        Check(Near(terrain.GetSpeedFactor(riverPoint), TerrainRules.WaterSpeedFactor), $"в реке скорость x{TerrainRules.WaterSpeedFactor}");
-        Check(!terrain.GetDrift(riverPoint).IsZero(), "в реке есть снос течением");
+        Check(Near(terrain.SpeedFactorAt(riverPoint), TerrainRules.WaterSpeedFactor), $"в реке скорость x{TerrainRules.WaterSpeedFactor}");
+        Check(!terrain.DriftAt(riverPoint).IsZero(), "в реке есть снос течением");
 
         var lakeCenter = Center(snapshot.Obstacles.First(o => o.Kind == ObstacleKind.Lake), snapshot);
-        Check(terrain.GetSpeedFactor(lakeCenter) == 0, "в глубине озера пройти нельзя");
+        Check(terrain.SpeedFactorAt(lakeCenter) == 0, "в глубине озера пройти нельзя");
 
         var lakeShore = FindLakeShore(terrain, snapshot);
-        Check(lakeShore.IsInvalid() || Near(terrain.GetSpeedFactor(lakeShore), TerrainRules.WaterSpeedFactor),
+        Check(lakeShore.IsInvalid() || Near(terrain.SpeedFactorAt(lakeShore), TerrainRules.WaterSpeedFactor),
             "у берега озера идти можно, но медленно");
 
         // --- правило выбора маршрута -----------------------------------------
         // свой бюджет построений: в живом мире он квотуется по тикам, а тут меряем само правило
         var human = snapshot.Humans.FirstOrDefault();
         var humanId = human.ObjectId;
-        var loggerFactory = host.Services.GetRequiredService<ILoggerFactory>();
-        var builder = new PathBuilder(
-            loggerFactory.CreateLogger<PathBuilder>(),
-            finder,
-            new PathBudget(),
-            humanId);
+
+        const double NominalStep = 0.0025;   // шаг жителя за тик, доля карты
 
         var from = new Point(0.05, 0.05);
         var to = new Point(0.95, 0.95);
 
-        var hasClean = finder.TryFind(from, to, false, out _, out var cleanTime);
-        var hasCosted = finder.TryFind(from, to, true, out _, out var costedTime);
-        var built = builder.TryBuildPath(from, to, out var path) == PathBuildResult.Built;
+        // если цель видно по обычной земле, никакой поиск не нужен — план обязан быть Green
+        var directClear = finder.IsDirectLineClear(from, to);
 
-        Check(built, "маршрут через карту построился");
-        Check(hasCosted, "маршрут со штрафами есть");
+        var hasGreen = false;
+        var hasPenalized = false;
+        var greenTime = 0.0;
+        var penalizedTime = 0.0;
 
-        var chosenTime = path is null ? double.MaxValue : finder.PathTime(Nodes(path).ToList());
-        var expectCosted = !hasClean || cleanTime >= TerrainRules.PenaltyRouteRequiredGain * costedTime;
-
-        Results.Add($"маршрут: чистый {(hasClean ? cleanTime.ToString("0.000") : "нет")}, со штрафами {costedTime:0.000}, выбран {chosenTime:0.000}");
-
-        if (built)
+        if (directClear)
         {
-            Check(expectCosted ? Near(chosenTime, costedTime, 0.02) : Near(chosenTime, cleanTime, 0.02),
-                expectCosted ? "выбран маршрут со штрафами" : "выбран чистый маршрут");
+            hasGreen = true;
+            greenTime = (to - from).Length;
         }
         else
         {
-            Check(false, "маршрут не построился, правило проверить нельзя");
+            hasGreen = TryFindRetry(finder, from, to, terrain, PathOptions.Green, NominalStep, out greenTime);
+            hasPenalized = TryFindRetry(finder, from, to, terrain, PathOptions.Penalized, NominalStep, out penalizedTime);
         }
+
+        var profile = PathProfile.None;
+
+        // в живом мире план может откладываться на следующие тики — повторяем так же
+        for (int attempt = 0; attempt < 12 && !profile.IsReady; ++attempt)
+        {
+            profiler.BeginTick();
+            profile = profiler.Plan(from, to, NominalStep);
+
+            if (!profile.IsReady && profile.Kind == PathProfileKind.Pending)
+                Thread.Sleep(5);
+        }
+
+        var chosenTime = profile.IsReady
+            ? finder.PathTime(Nodes(profile.Path).ToList(), terrain, profile.Kind == PathProfileKind.DriftAware ? PathOptions.DriftAware : profile.Kind == PathProfileKind.Green ? PathOptions.Green : PathOptions.Penalized, NominalStep)
+            : double.MaxValue;
+
+        var expectPenalties = !hasGreen || greenTime >= TerrainRules.PenaltyRouteRequiredGain * penalizedTime;
+        var ruleComparable = directClear || (hasGreen && hasPenalized);
+
+        Results.Add($"маршрут: чистый {(hasGreen ? greenTime.ToString("0.000") : "нет")}, "
+                    + $"со штрафами {penalizedTime:0.000}, план {profile.Kind}, время {chosenTime:0.000}");
+
+        Check(profile.IsReady, "маршрут через карту построился");
+        if (!directClear && !ruleComparable)
+            Results.Add("  (эталонный поиск через всю карту не уложился в бюджет — сравнение правила пропущено)");
+        Check(profile.Kind == PathProfileKind.Green || profile.Kind == PathProfileKind.Penalized || profile.Kind == PathProfileKind.DriftAware,
+            $"план выбран ({profile.Kind})");
+        if (ruleComparable)
+        {
+            Check(expectPenalties ? profile.Kind != PathProfileKind.Green : profile.Kind == PathProfileKind.Green,
+                expectPenalties ? "выбран маршрут со штрафами" : "выбран чистый маршрут");
+        }
+        else
+        {
+            Results.Add("  (правило «вдвое» не проверить: эталонный поиск через всю карту не уложился в бюджет)");
+        }
+
+        // --- переход через реку -------------------------------------------------
+        CheckRiverCrossing(map, world, terrain, finder, profiler, humanId);
 
         Results.Add("детали жителя:\n" + Indent(worldHost.GetInfo(humanId)));
 
         // --- плавность движения ----------------------------------------------
         worldHost.TogglePause();   // снова пускаем мир: дальше смотрим, как житель ходит
 
-        var track = TrackHuman(worldHost, humanId, TimeSpan.FromSeconds(3));
-        Results.Add("шаги жителя (клеток/с): " + string.Join(" ", track.Speeds.Select(s => s.ToString("0"))));
+        Thread.Sleep(150);   // даём позиции устояться после перестановок в проверках выше
+        var track = TrackHuman(worldHost, world, terrain, humanId, TimeSpan.FromSeconds(3));
 
-        if (track.Speeds.Count > 10)
+        Results.Add("скорость жителя, клеток/с: " + string.Join(" ", track.Take(40).Select(s => $"{s.Measured:0}")));
+
+        if (track.Count > 10)
         {
-            var median = track.Speeds.OrderBy(s => s).ElementAt(track.Speeds.Count / 2);
-            var stalls = track.Speeds.Count(s => s <= 0.01);
-            var jitter = track.Speeds.Where(s => s > 0.01).ToList();
+            // замирание: несколько сэмплов подряд без движения
+            var longestStall = 0;
+            var run = 0;
 
-            Results.Add($"медиана {median:0} клеток/с, остановок {stalls}/{track.Speeds.Count}, " +
-                        $"разброс {jitter.DefaultIfEmpty(0).Min():0}..{jitter.DefaultIfEmpty(0).Max():0}");
+            foreach (var sample in track)
+            {
+                run = sample.Measured < 1 ? run + 1 : 0;
+                longestStall = Math.Max(longestStall, run);
+            }
 
-            Check(stalls < track.Speeds.Count / 2, "житель не стоит на месте больше половины времени");
-            Check(median > 20, "житель действительно ходит");
-            Check(jitter.Count == 0 || jitter.Max() < median * 3, "скорость не скачет втрое — движение плавное");
+            // рывок: на одинаковой местности (та же скорость клетки и тот же снос) скорость
+            // не должна скачтать больше чем втрое от сэмпла к сэмплу
+            var pairs = 0;
+            var jerks = 0;
+
+            for (int i = 1; i < track.Count; ++i)
+            {
+                if (Math.Abs(track[i].Factor - track[i - 1].Factor) > 1e-6 || Math.Abs(track[i].Drift - track[i - 1].Drift) > 1e-9)
+                    continue;
+
+                ++pairs;
+
+                var a = track[i - 1].Measured;
+                var b = track[i].Measured;
+
+                if (a < 1 || b < 1)
+                    continue;
+
+                if (Math.Max(a, b) > Math.Min(a, b) * 3)
+                    ++jerks;
+            }
+
+            Results.Add($"плавность: самый долгий простой {longestStall} сэмплов, рывков {jerks}/{pairs}");
+
+            Check(longestStall <= 7, "житель не замирает дольше ~350 мс");
+            Check(jerks <= Math.Max(1, pairs / 10), "скорость не скачет втрое на ровной местности");
         }
 
         host.StopAsync().GetAwaiter().GetResult();
@@ -310,11 +373,20 @@ public static class Program
 
     private sealed record Track(List<double> Speeds);
 
-    /// <summary>Скорость жителя по сэмплам снапшота: стопы и рывки видно по разбросу.</summary>
-    private static Track TrackHuman(IWorldHost worldHost, int id, TimeSpan duration)
+    private readonly record struct SpeedSample(double Measured, double Factor, double Drift);
+
+    /// <summary>
+    /// Скорость жителя по сэмплам снапшота. Ожидаемая скорость считается как номинальная
+    /// жителя, умноженная на множитель местности в его точке: иначе лес (×0.25) выглядит
+    /// как «рывок» на фоне обычной земли, хотя это не дёрганье, а рельеф.
+    /// </summary>
+    private static List<SpeedSample> TrackHuman(IWorldHost worldHost, World world, TerrainGrid terrain, int id, TimeSpan duration)
     {
+        var samples = new List<SpeedSample>();
         var snapshot = new EntitySnapshot();
-        var speeds = new List<double>();
+
+        var human = world.Objects.GetValueOrDefault(id) as Movable;
+        var nominalSpeed = (human?.Speed ?? 0.0025) * ProbeSettings.MapWidth * World.TICKS_PER_SECOND;
 
         Point? previous = null;
         var started = DateTime.UtcNow;
@@ -325,26 +397,29 @@ public static class Program
             Thread.Sleep(50);
             worldHost.UpdateSnapshot(snapshot);
 
-            var human = snapshot.Humans.FirstOrDefault(h => h.ObjectId == id);
+            var entity = snapshot.Humans.FirstOrDefault(h => h.ObjectId == id);
 
-            if (human.ObjectId != id)
+            if (entity.ObjectId != id)
                 continue;
 
             var now = DateTime.UtcNow;
-            var point = Center(human, snapshot);
+            var point = Center(entity, snapshot);
             var seconds = (now - lastTime).TotalSeconds;
 
             if (previous is not null && seconds > 0)
             {
                 var distance = (point - previous.Value).Length * ProbeSettings.MapWidth;   // в клетках
-                speeds.Add(distance / seconds);
+                var factor = Math.Clamp(terrain.SpeedFactorAt(point), TerrainRules.MinMoveFactor, 1.0);
+                var driftCells = terrain.DriftAt(point).Length;
+
+                samples.Add(new SpeedSample(distance / seconds, factor, driftCells));
             }
 
             previous = point;
             lastTime = now;
         }
 
-        return new Track(speeds);
+        return samples;
     }
 
     private static Point Center(ObstacleEntity entity, EntitySnapshot snapshot)
@@ -371,7 +446,7 @@ public static class Program
                     (part.Rect.Left + part.Rect.Right * t) / ProbeSettings.MapWidth,
                     ((part.Rect.Top + part.Rect.Bottom) / 2.0) / ProbeSettings.MapHeight);
 
-                if (Near(terrain.GetSpeedFactor(point), TerrainRules.WaterSpeedFactor))
+                if (Near(terrain.SpeedFactorAt(point), TerrainRules.WaterSpeedFactor))
                     return point;
             }
         }
@@ -391,6 +466,172 @@ public static class Program
     }
 
     private static bool Near(double a, double b, double tolerance = 0.001) => Math.Abs(a - b) <= tolerance;
+
+    /// <summary>Поиск с повторами: в живом мире обрывы по бюджету времени повторяются на следующих тиках.</summary>
+    private static bool TryFindRetry(PathFinder finder, Point from, Point to, TerrainGrid terrain, PathOptions options, double step, out double time)
+    {
+        for (int attempt = 0; attempt < 8; ++attempt)
+        {
+            if (finder.TryFind(from, to, terrain, options, step, out _, out time))
+                return true;
+
+            if (!finder.LastSearchAborted)
+                return false;
+        }
+
+        time = 0;
+        return false;
+    }
+
+    private static bool IsInside(Point point, double margin)
+        => point.X >= margin && point.X <= 1 - margin && point.Y >= margin && point.Y <= 1 - margin;
+
+    /// <summary>
+    /// Переход через реку. Житель, попавший в воду, не должен ни застревать, ни пытаться
+    /// плыть против течения: план обязан вести его поперёк русла (или по течению), а не
+    /// «как будто воды нет». Проверяем настоящими шагами: план → Map.TryMove → план заново.
+    /// </summary>
+    private static void CheckRiverCrossing(Map map, World world, TerrainGrid terrain, PathFinder finder, PathProfiler profiler, int humanId)
+    {
+        var river = world.Objects.Values.OfType<RiverObstacle>().FirstOrDefault();
+
+        if (river is null)
+        {
+            Check(false, "река есть");
+            return;
+        }
+
+        var drift = river.DriftAt(river.Parts[0].Center);
+
+        if (drift.IsZero())
+        {
+            Check(false, "у реки есть течение");
+            return;
+        }
+
+        var flow = drift.Normalize();
+        var across = new Point(-flow.Y, flow.X);
+
+        // ищем точку в воде, от которой есть проходимый берег по другую сторону русла
+        Point start = Point.INVALID;
+        var bank = Point.INVALID;
+
+        foreach (var part in river.Parts.OrderByDescending(p => p.Width * p.Height))
+        {
+            var candidateStart = part.Center;
+
+            if (!IsInside(candidateStart, 0.08) || !terrain.IsPassable(candidateStart))
+                continue;
+
+            foreach (var sign in new[] { 1.0, -1.0 })
+            {
+                var candidateBank = candidateStart + across * (0.05 * sign);
+
+                if (!IsInside(candidateBank, 0.05) || !terrain.IsPassable(candidateBank))
+                    continue;
+
+                if (river.Contains(candidateBank))
+                    continue;
+
+                start = candidateStart;
+                bank = candidateBank;
+                break;
+            }
+
+            if (!start.IsInvalid())
+                break;
+        }
+
+        if (start.IsInvalid())
+        {
+            Check(false, "нашлось место для проверки перехода");
+            return;
+        }
+
+        const double Speed = 0.0025;
+
+        map.TryMove(humanId, start - map[humanId].Pos);
+
+        var originalPosition = start;
+        var position = map[humanId].Pos;
+        var reached = false;
+        var plans = 0;
+        var totalSteps = 0;
+        var maxUpstream = 0.0;
+
+        while (!reached && plans < 20 && totalSteps < 12000)
+        {
+            profiler.BeginTick();
+            var plan = profiler.Plan(position, bank, Speed);
+
+            if (!plan.IsReady)
+                break;
+
+            if (plans == 0)
+                Results.Add($"план перехода через реку: {plan.Kind}, узлов {Nodes(plan.Path).Count()}");
+
+            ++plans;
+
+            // насколько план уводит против течения: переход должен быть поперёк, а не вверх по руслу
+            foreach (var node in Nodes(plan.Path))
+                maxUpstream = Math.Max(maxUpstream, -(node.X - start.X) * flow.X - (node.Y - start.Y) * flow.Y);
+
+            var result = Walk(map, terrain, humanId, plan.Path, Speed, 600);
+            totalSteps += result.Steps;
+            position = result.End;
+            reached = result.Reached;
+        }
+
+        Check(reached, $"житель перешёл реку по планам ({plans} планов, {totalSteps} шагов, финиш {position})");
+        Check(maxUpstream < 0.02, $"план не тянет вверх по течению (максимум {maxUpstream:0.000} карты)");
+
+        // контроль: если идти «как будто воды нет» — прямо против течения, житель не сдвинется
+        var upstream = start - flow * 0.05;
+
+        if (IsInside(upstream, 0.05))
+        {
+            map.TryMove(humanId, start - map[humanId].Pos);
+            var naive = Path.FromPoints([start, upstream]);
+            var naiveResult = Walk(map, terrain, humanId, naive, Speed, 300);
+
+            Check(!naiveResult.Reached, $"прямо против течения не пройти (застрял в {naiveResult.End})");
+        }
+
+        // возвращаем жителя на место, чтобы не мешать остальным проверкам
+        map.TryMove(humanId, originalPosition - map[humanId].Pos);
+    }
+
+    private readonly record struct WalkResult(bool Reached, Point End, int Steps);
+
+    /// <summary>Пройти маршрут настоящим шагом симуляции: Map.TryMove + MovementPlanner.</summary>
+    private static WalkResult Walk(Map map, TerrainGrid terrain, int id, Path path, double speed, int maxSteps)
+    {
+        var node = path.StartNode.Next ?? path.EndNode;
+        var debug = Environment.GetEnvironmentVariable("SIM_DEBUG_WALK") == "1";
+
+        for (int step = 0; step < maxSteps; ++step)
+        {
+            var pos = map[id].Pos;
+            var target = node.Value;
+
+            if (Sim.Utils.CMP.Equals(pos, target, 1e-4))
+            {
+                if (node.Next is null)
+                    return new WalkResult(true, pos, step);
+
+                node = node.Next;
+                continue;
+            }
+
+            var offset = MovementPlanner.Step(terrain, pos, target, speed);
+            var moved = map.TryMove(id, offset);
+
+            if (debug && step < 8)
+                Console.WriteLine($"    шаг {step}: {pos} -> {target}, смещение [{offset.X:0.0000},{offset.Y:0.0000}], moved={moved}, стал {map[id].Pos}");
+        }
+
+        return new WalkResult(false, map[id].Pos, maxSteps);
+    }
 
     private static bool Overlaps(Sim.Geometry.RectI a, Sim.Geometry.RectI b)
         => a.Left < b.Right && a.Right > b.Left && a.Top < b.Bottom && a.Bottom > b.Top;

@@ -37,7 +37,7 @@ internal static class Bench
         var entityBuilder = host.Services.GetRequiredService<EntityBuilder>();
         var finder = host.Services.GetRequiredService<PathFinder>();
         var terrain = host.Services.GetRequiredService<TerrainGrid>();
-        var pathBuilders = host.Services.GetRequiredService<PathBuilderFactory>();
+        var profiler = host.Services.GetRequiredService<PathProfiler>();
 
         var snapshot = new EntitySnapshot();
         var deadline = DateTime.UtcNow.AddSeconds(5);
@@ -93,7 +93,6 @@ internal static class Bench
 
         // --- маршруты --------------------------------------------------------
         var human = snapshot.Humans.First();
-        var builder = pathBuilders.Build(human.ObjectId);
         var random = new Random(12345);
 
         var shortPaths = new List<double>();
@@ -105,8 +104,10 @@ internal static class Bench
             var to = new Point(random.NextDouble(), random.NextDouble());
             var list = (to - from).Length < 0.35 ? shortPaths : longPaths;
 
+            profiler.BeginTick();
+
             var sw = Stopwatch.StartNew();
-            builder.TryBuildPath(from, to, out _);
+            profiler.Plan(from, to, 0.0025);
             sw.Stop();
 
             list.Add(sw.Elapsed.TotalMilliseconds);
@@ -129,12 +130,12 @@ internal static class Bench
             var to = new Point(random.NextDouble(), random.NextDouble());
 
             var sw = Stopwatch.StartNew();
-            finder.TryFind(from, to, false, out _, out _);
+            finder.TryFind(from, to, terrain, PathOptions.Green, 0.0025, out _, out _);
             sw.Stop();
             clean.Add(sw.Elapsed.TotalMilliseconds);
 
             sw.Restart();
-            finder.TryFind(from, to, true, out _, out _);
+            finder.TryFind(from, to, terrain, PathOptions.Penalized, 0.0025, out _, out _);
             sw.Stop();
             costed.Add(sw.Elapsed.TotalMilliseconds);
         }

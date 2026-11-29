@@ -157,7 +157,7 @@ internal class Human : Movable
     /// <summary>Что будет делать следующим шагом.</summary>
     public string NextTaskTitle => Plan.NextTitle;
 
-    public Human(Plan plan, PathBuilderFactory pathBuilderFactory, TerrainGrid terrain, int id, string name) : base(pathBuilderFactory, terrain, id, new Size(0.005, 0.005))
+    public Human(Plan plan, PathProfiler pathProfiler, TerrainGrid terrain, int id, string name) : base(pathProfiler, terrain, id, new Size(0.005, 0.005))
     {
         Plan = plan;
         Name = name;

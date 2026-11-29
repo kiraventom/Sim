@@ -8,5 +8,5 @@ internal sealed class RockObstacle(int id, IReadOnlyList<Rect> parts) : Obstacle
 {
     public override ObstacleKind Kind => ObstacleKind.Rock;
     public override bool IsPassable => false;
-    public override double GetSpeedFactor(Point point) => 0;
+    public override double SpeedFactorAt(Point point) => 0;
 }

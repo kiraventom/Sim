@@ -1,16 +1,34 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using Sim.Geometry;
 using Sim.Model.Objects;
 
 namespace Sim.Model;
 
+/// <summary>Что разрешено при поиске маршрута.</summary>
+internal enum PathOptions
+{
+    /// <summary>Только обычная земля: без леса, воды и штрафов.</summary>
+    Green,
+
+    /// <summary>Можно лесом и водой; время считается как длина делённая на скорость местности.</summary>
+    Penalized,
+
+    /// <summary>
+    /// То же, что <see cref="Penalized"/>, но со сносом: против течения скорость падает
+    /// почти до нуля, по течению — почти номинальная. Так житель планирует переход
+    /// через реку поперёк/по течению, а не «как будто воды нет».
+    /// </summary>
+    DriftAware,
+}
+
 /// <summary>
 /// Поиск маршрута по сетке местности (A*).
 ///
-/// Профилей два, и это принципиально: «чистый» маршрут идёт только по обычной земле,
-/// «со штрафами» — ещё и лесом/водой/рекой. Житель выбирает между ними по времени,
-/// а не по длине: идти через лес в четыре раза медленнее, чем вокруг.
+/// Цены берутся у <see cref="ICostField"/>: у ландшафта целиком или у отдельного
+/// препятствия. Один и тот же поиск умеет три режима — «чистая земля», «со штрафами»
+/// и «со штрафами и сносом течения».
 ///
 /// Сетка — общая на весь мир, поэтому буферы поиска тоже общие: экземпляр
 /// не потокобезопасен и вызывается только из потока мира (там, где идёт Tick).
@@ -23,7 +41,20 @@ internal sealed class PathFinder(TerrainGrid terrain)
     private const int NEAREST_SEARCH_RADIUS = 24;
 
     /// <summary>Сколько узлов просматриваем при сглаживании пути.</summary>
-    private const int SMOOTH_WINDOW = 24;
+    private const int SMOOTH_WINDOW = 12;
+
+    /// <summary>
+    /// Предел времени на один поиск. Длинный обход по 320×320 стоит десятки миллисекунд,
+    /// а на телефоне — сотни; лучше не найти маршрут за этот тик (житель повторит
+    /// со следующего), чем уронить кадр.
+    /// </summary>
+    public const double SearchBudgetMilliseconds = 20;
+
+    /// <summary>Как часто проверяем дедлайн, в раскрытых узлах.</summary>
+    private const int DEADLINE_CHECK_STEP = 256;
+
+    /// <summary>Насколько прямой отрезок может быть «дороже» обхода, чтобы его всё же взять.</summary>
+    private const double SHORTCUT_TOLERANCE = 1.02;
 
     private double[] _cost = [];
     private int[] _parent = [];
@@ -38,48 +69,54 @@ internal sealed class PathFinder(TerrainGrid terrain)
     private int _heapCount;
 
     /// <summary>
-    /// Найти путь. <paramref name="allowPenalties"/> = false — только обычная местность.
-    /// <paramref name="time"/> — оценка времени прохода в долях карты (длина / скорость).
+    /// Последний поиск оборвался по бюджету времени (а не «пути нет»). Нужно, чтобы
+    /// профайлер не бросал задачу жителя, а просто повторил на следующем тике.
     /// </summary>
-    public bool TryFind(Point from, Point to, bool allowPenalties, out Path path, out double time)
+    public bool LastSearchAborted { get; private set; }
+
+    /// <summary>Можно ли идти напрямую по обычной земле: быстрая проверка перед A*.</summary>
+    public bool IsDirectLineClear(Point from, Point to) => IsSegmentClear(from, to, PathOptions.Green);
+
+    /// <summary>
+    /// Найти путь по полю цен. <paramref name="nominalStep"/> — шаг жителя за тик
+    /// в долях карты (нужен, чтобы сравнивать снос с собственной скоростью).
+    /// </summary>
+    public bool TryFind(Point from, Point to, ICostField field, PathOptions options, double nominalStep, out Path path, out double time)
     {
         path = null;
         time = 0;
+        LastSearchAborted = false;
+
+        var deadline = Stopwatch.GetTimestamp() + (long)(SearchBudgetMilliseconds * Stopwatch.Frequency / 1000.0);
 
         if (from.IsInvalid() || to.IsInvalid() || terrain.Size == 0)
             return false;
 
         EnsureBuffers(terrain.Size);
 
-        var startCell = FindStartCell(from, allowPenalties);
-        var goalCell = FindNearestAllowedCell(to, allowPenalties);
+        var startCell = FindStartCell(from, field, options);
+        var goalCell = FindNearestAllowedCell(to, field, options);
 
         if (startCell < 0 || goalCell < 0)
             return false;
 
-        var cells = Search(startCell, goalCell, allowPenalties);
+        var cells = Search(startCell, goalCell, field, options, nominalStep, deadline);
 
         if (cells is null)
             return false;
 
-        var points = BuildPoints(from, to, cells, allowPenalties);
+        var points = BuildPoints(from, to, cells, field, options, nominalStep);
 
         if (points.Count < 2)
             return false;
 
         path = Path.FromPoints(points);
-        time = PathTime(points);
+        time = PathTime(points, field, options, nominalStep);
         return true;
     }
 
-    /// <summary>
-    /// Можно ли идти напрямую по обычной земле: быстрая проверка перед A*.
-    /// Самый частый случай — цель видно, и никакой поиск не нужен.
-    /// </summary>
-    public bool IsDirectLineClear(Point from, Point to) => IsSegmentClear(from, to, allowPenalties: false);
-
     /// <summary>Время прохода по ломаной: на каждом участке складываем длину, делённую на скорость.</summary>
-    public double PathTime(IReadOnlyList<Point> points)
+    public double PathTime(IReadOnlyList<Point> points, ICostField field, PathOptions options, double nominalStep)
     {
         var time = 0.0;
         var step = terrain.CellSize * 0.5;
@@ -99,8 +136,7 @@ internal sealed class PathFinder(TerrainGrid terrain)
             for (int s = 0; s < samples; ++s)
             {
                 var point = a + direction * (s * length / samples);
-                // ниже этого движение не замедляется и в самой симуляции — оценка должна совпадать
-                var speed = Math.Max(terrain.GetSpeedFactor(point), TerrainRules.MinMoveFactor);
+                var speed = GetSpeed(field, options, point, direction, nominalStep);
                 time += length / samples / speed;
             }
         }
@@ -108,7 +144,7 @@ internal sealed class PathFinder(TerrainGrid terrain)
         return time;
     }
 
-    private List<int> Search(int startCell, int goalCell, bool allowPenalties)
+    private List<int> Search(int startCell, int goalCell, ICostField field, PathOptions options, double nominalStep, long deadline)
     {
         var stamp = NextStamp();
 
@@ -119,8 +155,17 @@ internal sealed class PathFinder(TerrainGrid terrain)
         HeapReset();
         HeapPush(startCell, Heuristic(startCell, goalCell));
 
+        var expansions = 0;
+
         while (HeapPop(out var cell, out var priority))
         {
+            // бюджет времени: длинный поиск лучше оборвать, чем ждать его в тике
+            if (++expansions % DEADLINE_CHECK_STEP == 0 && Stopwatch.GetTimestamp() > deadline)
+            {
+                LastSearchAborted = true;
+                return null;
+            }
+
             var cost = _cost[cell];
 
             if (priority > cost + Heuristic(cell, goalCell) + 1e-9)
@@ -142,16 +187,19 @@ internal sealed class PathFinder(TerrainGrid terrain)
                     var nx = x + dx;
                     var ny = y + dy;
 
-                    if (!IsAllowed(nx, ny, allowPenalties))
+                    if (!IsAllowed(nx, ny, field, options))
                         continue;
 
                     // по диагонали нельзя проскакивать между двумя запрещёнными клетками
-                    if (dx != 0 && dy != 0 && (!IsAllowed(x + dx, y, allowPenalties) || !IsAllowed(x, y + dy, allowPenalties)))
+                    if (dx != 0 && dy != 0 && (!IsAllowed(x + dx, y, field, options) || !IsAllowed(x, y + dy, field, options)))
                         continue;
 
                     var next = ny * _size + nx;
                     var step = terrain.CellSize * (dx != 0 && dy != 0 ? DIAGONAL : 1.0);
-                    var nextCost = cost + step / SpeedOf(next);
+                    var direction = new Point(dx, dy).Normalize();
+                    var speed = GetSpeed(field, options, next, direction, nominalStep);
+
+                    var nextCost = cost + step / speed;
 
                     if (_visit[next] == stamp && _cost[next] <= nextCost)
                         continue;
@@ -167,6 +215,42 @@ internal sealed class PathFinder(TerrainGrid terrain)
         return null;
     }
 
+    /// <summary>
+    /// Скорость прохода клетки для конкретного профиля. Для режима со сносом учитываем,
+    /// что против течения от собственного шага почти ничего не остаётся.
+    /// </summary>
+    private double GetSpeed(ICostField field, PathOptions options, Point point, Point direction, double nominalStep)
+    {
+        var factor = field.SpeedFactorAt(point);
+
+        if (factor <= 0)
+            return TerrainRules.MinEffectiveSpeed;
+
+        if (options != PathOptions.DriftAware)
+            return factor;
+
+        // вдоль оси/диагонали снос сравниваем с номинальным шагом жителя
+        return MovementPlanner.EffectiveSpeed(factor, field.DriftAt(point), direction, nominalStep);
+    }
+
+    private double GetSpeed(ICostField field, PathOptions options, int cell, Point direction, double nominalStep)
+    {
+        var x = cell % _size;
+        var y = cell / _size;
+
+        var factor = ReferenceEquals(field, terrain)
+            ? terrain.CellSpeed(x, y)
+            : field.SpeedFactorAt(terrain.CellCenter(cell));
+
+        if (factor <= 0)
+            return TerrainRules.MinEffectiveSpeed;
+
+        if (options != PathOptions.DriftAware)
+            return factor;
+
+        return MovementPlanner.EffectiveSpeed(factor, field.DriftAt(terrain.CellCenter(cell)), direction, nominalStep);
+    }
+
     private List<int> RestorePath(int goalCell)
     {
         var cells = new List<int>();
@@ -179,7 +263,7 @@ internal sealed class PathFinder(TerrainGrid terrain)
     }
 
     /// <summary>Точки пути: старт, повороты по клеткам, сглаживание и точная цель в конце.</summary>
-    private List<Point> BuildPoints(Point from, Point to, List<int> cells, bool allowPenalties)
+    private List<Point> BuildPoints(Point from, Point to, List<int> cells, ICostField field, PathOptions options, double nominalStep)
     {
         var raw = new List<Point>(cells.Count + 2) { from };
 
@@ -188,12 +272,10 @@ internal sealed class PathFinder(TerrainGrid terrain)
 
         var last = raw[^1];
 
-        if (IsSegmentClear(last, to, allowPenalties))
+        if (IsSegmentClear(last, to, options))
             raw.Add(to);
 
-        var compressed = Compress(raw);
-
-        return Smooth(compressed, allowPenalties);
+        return Smooth(Compress(raw), field, options, nominalStep);
     }
 
     /// <summary>Выкидываем узлы, которые стоят на прямой между соседями.</summary>
@@ -223,8 +305,12 @@ internal sealed class PathFinder(TerrainGrid terrain)
         return result;
     }
 
-    /// <summary>Сглаживание: из текущей точки идём сразу в самую дальнюю видимую.</summary>
-    private List<Point> Smooth(List<Point> points, bool allowPenalties)
+    /// <summary>
+    /// Сглаживание: из текущей точки идём сразу в самую дальнюю видимую — но только если
+    /// это не делает путь дольше по времени. Иначе прямой отрезок «склеивает» спланированный
+    /// обход: ровно так река превращалась в «иду напрямую против течения».
+    /// </summary>
+    private List<Point> Smooth(List<Point> points, ICostField field, PathOptions options, double nominalStep)
     {
         if (points.Count <= 2)
             return points;
@@ -239,7 +325,10 @@ internal sealed class PathFinder(TerrainGrid terrain)
 
             for (int candidate = limit; candidate > index + 1; --candidate)
             {
-                if (!IsSegmentClear(points[index], points[candidate], allowPenalties))
+                if (!IsSegmentClear(points[index], points[candidate], options))
+                    continue;
+
+                if (!IsShortcutWorthIt(points, index, candidate, field, options, nominalStep))
                     continue;
 
                 next = candidate;
@@ -253,13 +342,42 @@ internal sealed class PathFinder(TerrainGrid terrain)
         return result;
     }
 
+    /// <summary>Не длиннее ли прямой отрезок, чем обход по точкам маршрута.</summary>
+    private bool IsShortcutWorthIt(List<Point> points, int from, int to, ICostField field, PathOptions options, double nominalStep)
+    {
+        var straight = SegmentCost(points[from], points[to], field, options, nominalStep);
+        var through = 0.0;
+
+        for (int i = from + 1; i <= to; ++i)
+            through += SegmentCost(points[i - 1], points[i], field, options, nominalStep);
+
+        return straight <= through * SHORTCUT_TOLERANCE;
+    }
+
+    /// <summary>Оценка времени по отрезку: выборка по клеткам, без полного PathTime.</summary>
+    private double SegmentCost(Point a, Point b, ICostField field, PathOptions options, double nominalStep)
+    {
+        var length = (b - a).Length;
+
+        if (length <= 0)
+            return 0;
+
+        var samples = Math.Clamp((int)Math.Ceiling(length / terrain.CellSize), 4, 64);
+        var direction = (b - a).Normalize();
+        var cost = 0.0;
+
+        for (int i = 0; i < samples; ++i)
+            cost += length / samples / GetSpeed(field, options, a + direction * (i * length / samples), direction, nominalStep);
+
+        return cost;
+    }
+
     /// <summary>
     /// Видно ли из одной точки в другую: идём по клеткам вдоль отрезка (а не выборкой
     /// точек — выборка проскакивает углы, и путь потом упирается в камень).
-    /// Диагональный переход разрешён только если свободны обе соседние клетки —
-    /// ровно как в самом поиске.
+    /// Диагональный переход разрешён только если свободны обе соседние клетки.
     /// </summary>
-    private bool IsSegmentClear(Point a, Point b, bool allowPenalties)
+    private bool IsSegmentClear(Point a, Point b, PathOptions options)
     {
         var n = terrain.Size;
         var x = Math.Clamp((int)(a.X * n), 0, n - 1);
@@ -267,7 +385,7 @@ internal sealed class PathFinder(TerrainGrid terrain)
         var targetX = Math.Clamp((int)(b.X * n), 0, n - 1);
         var targetY = Math.Clamp((int)(b.Y * n), 0, n - 1);
 
-        if (!IsAllowed(x, y, allowPenalties) && !(x == targetX && y == targetY))
+        if (!IsAllowed(x, y, terrain, options) && !(x == targetX && y == targetY))
             return false;
 
         var dx = b.X - a.X;
@@ -298,72 +416,73 @@ internal sealed class PathFinder(TerrainGrid terrain)
                 maxY += deltaY;
             }
 
-            if (!IsAllowed(x, y, allowPenalties))
+            if (!IsAllowed(x, y, terrain, options))
                 return false;
 
             // диагональный шаг не должен проскакивать между двумя препятствиями
-            if (maxX == maxY && (!IsAllowed(x - stepX, y, allowPenalties) || !IsAllowed(x, y - stepY, allowPenalties)))
+            if (maxX == maxY && (!IsAllowed(x - stepX, y, terrain, options) || !IsAllowed(x, y - stepY, terrain, options)))
                 return false;
         }
 
         return true;
     }
 
-    private bool IsAllowed(Point point, bool allowPenalties)
+    private bool IsAllowed(ICostField field, PathOptions options, Point point)
     {
-        var speed = terrain.GetSpeedFactor(point);
+        var speed = field.SpeedFactorAt(point);
 
         if (speed <= 0)
             return false;
 
-        return allowPenalties || speed >= 0.999;
+        return options != PathOptions.Green || speed >= 0.999;
     }
 
-    private bool IsAllowed(int x, int y, bool allowPenalties)
+    private bool IsAllowed(int x, int y, ICostField field, PathOptions options)
     {
-        var speed = terrain.GetSpeedFactor(x, y);
+        if (x < 0 || y < 0 || x >= _size || y >= _size)
+            return false;
+
+        var speed = field.SpeedFactorAt(terrain.CellCenter(y * _size + x));
 
         if (speed <= 0)
             return false;
 
-        return allowPenalties || speed >= 0.999;
+        return options != PathOptions.Green || speed >= 0.999;
     }
-
-    private double SpeedOf(int cell) => Math.Max(terrain.GetSpeedFactor(cell % _size, cell / _size), 1e-3);
 
     private double Heuristic(int from, int to)
     {
         var dx = Math.Abs(from % _size - (to % _size));
-        var dy = Math.Abs(from / _size - to / _size);
+        var dy = Math.Abs(from / _size - (to / _size));
         var min = Math.Min(dx, dy);
 
         return terrain.CellSize * (Math.Max(dx, dy) + (DIAGONAL - 1) * min);
     }
 
     /// <summary>Старт: считаем, что оттуда всегда можно выйти, даже если клетка мокрая или лесная.</summary>
-    private int FindStartCell(Point from, bool allowPenalties)
+    private int FindStartCell(Point from, ICostField field, PathOptions options)
     {
         var cell = terrain.CellOf(from);
 
         if (cell < 0)
             return -1;
 
-        if (IsAllowed(from, allowPenalties))
+        if (IsAllowed(field, options, from))
             return cell;
 
-        var nearest = FindNearestAllowedCell(from, allowPenalties);
+        var nearest = FindNearestAllowedCell(from, field, options);
         return nearest >= 0 ? nearest : cell;
     }
 
     /// <summary>Ближайшая подходящая клетка: цель может оказаться внутри дома или в глубине озера.</summary>
-    private int FindNearestAllowedCell(Point point, bool allowPenalties)
+    private int FindNearestAllowedCell(Point point, ICostField field, PathOptions options)
     {
         var cell = terrain.CellOf(point);
 
         if (cell < 0)
             return -1;
 
-        if (IsAllowed(point, allowPenalties))
+        if (IsAllowed(field, options, point))
             return cell;
 
         var x = cell % _size;
@@ -384,7 +503,7 @@ internal sealed class PathFinder(TerrainGrid terrain)
                     var nx = x + dx;
                     var ny = y + dy;
 
-                    if (!IsAllowed(nx, ny, allowPenalties))
+                    if (!IsAllowed(nx, ny, field, options))
                         continue;
 
                     var distance = Math.Sqrt(dx * dx + dy * dy);
@@ -399,6 +518,18 @@ internal sealed class PathFinder(TerrainGrid terrain)
         }
 
         return best;
+    }
+
+    private void EnsureBuffers(int size)
+    {
+        if (_size == size && _cost.Length == size * size)
+            return;
+
+        _size = size;
+        _cost = new double[size * size];
+        _parent = new int[size * size];
+        _visit = new int[size * size];
+        _visitStamp = 0;
     }
 
     private void HeapReset() => _heapCount = 0;
@@ -473,18 +604,6 @@ internal sealed class PathFinder(TerrainGrid terrain)
         }
 
         return true;
-    }
-
-    private void EnsureBuffers(int size)
-    {
-        if (_size == size && _cost.Length == size * size)
-            return;
-
-        _size = size;
-        _cost = new double[size * size];
-        _parent = new int[size * size];
-        _visit = new int[size * size];
-        _visitStamp = 0;
     }
 
     private int NextStamp()

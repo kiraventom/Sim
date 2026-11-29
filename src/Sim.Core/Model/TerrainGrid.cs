@@ -14,7 +14,7 @@ namespace Sim.Model;
 /// зависит не от прямоугольника, а от формы (мелко только у берега) и от течения.
 /// Сетка считается один раз на старте и дальше используется и поиском пути, и движением.
 /// </summary>
-internal sealed class TerrainGrid(World world, Map map, WorldSettings settings)
+internal sealed class TerrainGrid(Map map, WorldSettings settings) : ICostField
 {
     private const byte FREE = 100;
     private const byte BLOCKED = 0;
@@ -86,7 +86,7 @@ internal sealed class TerrainGrid(World world, Map map, WorldSettings settings)
         }
     }
 
-    public double GetSpeedFactor(Point point)
+    public double SpeedFactorAt(Point point)
     {
         var cell = CellOf(point);
 
@@ -96,7 +96,8 @@ internal sealed class TerrainGrid(World world, Map map, WorldSettings settings)
         return _speed[cell] / 100.0;
     }
 
-    public double GetSpeedFactor(int x, int y)
+    /// <summary>Скорость клетки по индексам — быстрый путь для поиска пути.</summary>
+    public double CellSpeed(int x, int y)
     {
         if (x < 0 || y < 0 || x >= _size || y >= _size)
             return 0;
@@ -104,7 +105,7 @@ internal sealed class TerrainGrid(World world, Map map, WorldSettings settings)
         return _speed[y * _size + x] / 100.0;
     }
 
-    public bool IsPassable(Point point) => GetSpeedFactor(point) > 0;
+    public bool IsPassable(Point point) => SpeedFactorAt(point) > 0;
 
     /// <summary>Помещается ли прямоугольник целиком на проходимую местность.</summary>
     public bool IsPassable(Rect rect)
@@ -119,12 +120,12 @@ internal sealed class TerrainGrid(World world, Map map, WorldSettings settings)
     }
 
     /// <summary>Снос течением в точке (нулевой вектор, если течения нет).</summary>
-    public Point GetDrift(Point point)
+    public Point DriftAt(Point point)
     {
         foreach (var river in _rivers)
         {
             if (river.Contains(point))
-                return river.GetDrift(point);
+                return river.DriftAt(point);
         }
 
         return Point.ZERO;
@@ -137,9 +138,9 @@ internal sealed class TerrainGrid(World world, Map map, WorldSettings settings)
     /// </summary>
     public Point Apply(Point pos, Point offset)
     {
-        var speed = GetSpeedFactor(pos);
+        var speed = SpeedFactorAt(pos);
         var walk = offset * Math.Clamp(speed, TerrainRules.MinMoveFactor, 1.0);
-        var drift = GetDrift(pos);
+        var drift = DriftAt(pos);
 
         if (drift.IsZero())
             return walk;
@@ -172,7 +173,7 @@ internal sealed class TerrainGrid(World world, Map map, WorldSettings settings)
     {
         foreach (var id in map.Rects.Keys)
         {
-            if (!world.Objects.TryGetValue(id, out var obj) || obj is not Obstacle obstacle)
+            if (map.ResolveObject(id) is not Obstacle obstacle)
                 continue;
 
             switch (obstacle.Kind)
@@ -292,9 +293,11 @@ internal sealed class TerrainGrid(World world, Map map, WorldSettings settings)
 
     private void MarkBlockers()
     {
-        foreach (var (id, _) in map.Rects)
+        foreach (var id in map.Rects.Keys)
         {
-            if (!world.Objects.TryGetValue(id, out var obj) || !obj.BlocksPath)
+            var obj = map.ResolveObject(id);
+
+            if (obj is null || !obj.BlocksPath)
                 continue;
 
             if (obj is Obstacle obstacle)

@@ -8,5 +8,5 @@ internal sealed class ForestObstacle(int id, IReadOnlyList<Rect> parts) : Obstac
 {
     public override ObstacleKind Kind => ObstacleKind.Forest;
     public override bool IsPassable => true;
-    public override double GetSpeedFactor(Point point) => TerrainRules.ForestSpeedFactor;
+    public override double SpeedFactorAt(Point point) => TerrainRules.ForestSpeedFactor;
 }

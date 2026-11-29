@@ -16,9 +16,9 @@ internal sealed class RiverObstacle(int id, IReadOnlyList<Rect> parts, Point flo
 
     public override bool IsPassable => true;
 
-    public override double GetSpeedFactor(Point point) => TerrainRules.WaterSpeedFactor;
+    public override double SpeedFactorAt(Point point) => TerrainRules.WaterSpeedFactor;
 
-    public override Point GetDrift(Point point)
+    public override Point DriftAt(Point point)
     {
         var toTarget = FlowTarget - point;
 
