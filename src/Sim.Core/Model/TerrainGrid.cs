@@ -119,6 +119,48 @@ internal sealed class TerrainGrid(Map map, WorldSettings settings) : ICostField
         return true;
     }
 
+    /// <summary>
+    /// Ближайшая сухая проходимая точка: из воды сначала выходим на берег, а уже потом
+    /// планируем дорогую дорогу. До берега близко — такой поиск всегда укладывается в бюджет.
+    /// </summary>
+    public Point NearestDryPoint(Point point, int maxCells = 48)
+    {
+        var cell = CellOf(point);
+
+        if (cell < 0)
+            return Point.INVALID;
+
+        var x = cell % _size;
+        var y = cell / _size;
+
+        for (int radius = 1; radius <= maxCells; ++radius)
+        {
+            for (int dy = -radius; dy <= radius; ++dy)
+            {
+                for (int dx = -radius; dx <= radius; ++dx)
+                {
+                    if (Math.Abs(dx) != radius && Math.Abs(dy) != radius)
+                        continue;
+
+                    var nx = x + dx;
+                    var ny = y + dy;
+
+                    if (nx < 0 || ny < 0 || nx >= _size || ny >= _size)
+                        continue;
+
+                    var center = CellCenter(ny * _size + nx);
+
+                    if (CellSpeed(nx, ny) < 0.999 || !DriftAt(center).IsZero())
+                        continue;
+
+                    return center;
+                }
+            }
+        }
+
+        return Point.INVALID;
+    }
+
     /// <summary>Снос течением в точке (нулевой вектор, если течения нет).</summary>
     public Point DriftAt(Point point)
     {

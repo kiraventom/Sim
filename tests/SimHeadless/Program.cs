@@ -45,7 +45,12 @@ public static class Program
     private static readonly List<string> Results = new();
     private static int _failures;
 
-    private static readonly WorldSettings ProbeSettings = new(HumansCount: 12, ObstaclesCount: 160, MapWidth: 1000, MapHeight: 1000);
+    /// <summary>Настройки мира для probe. Жителей можно переопределить через SIM_PROBE_HUMANS.</summary>
+    private static readonly WorldSettings ProbeSettings = new(
+        HumansCount: int.TryParse(Environment.GetEnvironmentVariable("SIM_PROBE_HUMANS"), out var probeHumans) ? probeHumans : 12,
+        ObstaclesCount: 160,
+        MapWidth: 1000,
+        MapHeight: 1000);
 
     [STAThread]
     public static int Main(string[] args)
@@ -365,6 +370,9 @@ public static class Program
             Check(jerks <= Math.Max(1, pairs / 10), "скорость не скачет втрое на ровной местности");
         }
 
+        // --- никто не залипает (мир уже пущен) ---------------------------------
+        CheckNobodyStuck(worldHost, world);
+
         host.StopAsync().GetAwaiter().GetResult();
         host.Dispose();
 
@@ -372,6 +380,55 @@ public static class Program
     }
 
     private sealed record Track(List<double> Speeds);
+
+    /// <summary>
+    /// Проверка на «залипание»: за 4 секунды почти все жители, которые не сидят в доме,
+    /// обязаны сдвинуться. Именно это ломалось на телефоне, когда план не успевал
+    /// построиться и житель просто стоял.
+    /// </summary>
+    private static void CheckNobodyStuck(IWorldHost worldHost, World world)
+    {
+        var snapshot = new EntitySnapshot();
+        var first = new Dictionary<int, Point>();
+        var last = new Dictionary<int, Point>();
+
+        var started = DateTime.UtcNow;
+
+        while (DateTime.UtcNow - started < TimeSpan.FromSeconds(4))
+        {
+            Thread.Sleep(50);
+            worldHost.UpdateSnapshot(snapshot);
+
+            foreach (var human in snapshot.Humans)
+            {
+                var point = Center(human, snapshot);
+                first.TryAdd(human.ObjectId, point);
+                last[human.ObjectId] = point;
+            }
+        }
+
+        var moved = 0;
+        var considered = 0;
+
+        foreach (var (id, from) in first)
+        {
+            // в доме житель и должен стоять
+            if (world.Objects.GetValueOrDefault(id) is Human { IsOutside: false })
+                continue;
+
+            ++considered;
+
+            if (!last.TryGetValue(id, out var to))
+                continue;
+
+            if ((to - from).Length * ProbeSettings.MapWidth > 10)   // больше 10 клеток
+                ++moved;
+        }
+
+        Results.Add($"залипание: сдвинулись {moved} из {considered} жителей за 4 с");
+
+        Check(considered > 0 && moved >= considered * 8 / 10, "жители не залипают: двигается большинство");
+    }
 
     private readonly record struct SpeedSample(double Measured, double Factor, double Drift);
 

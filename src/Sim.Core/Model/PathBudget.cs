@@ -13,7 +13,7 @@ namespace Sim.Model;
 internal sealed class PathBudget
 {
     /// <summary>Сколько полных поисков маршрута разрешено в одном тике.</summary>
-    public const int PerTick = 1;
+    public const int PerTick = 2;
 
     // стартовый запас нужен тем, кто строит маршрут вне тика (тесты, отладка)
     private int _left = PerTick;
