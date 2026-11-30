@@ -62,6 +62,20 @@ public abstract class Renderer
 
     public void SetRenderScale(Point renderScale) => RenderScale = renderScale;
 
+    /// <summary>Сколько пикселей картинки приходится на единицу мира (для диагностики в UI).</summary>
+    public double RenderScaleX => RenderScale.X;
+
+    /// <summary>Фактический размер буфера картинки — платформа может дать не то, что просили.</summary>
+    public Avalonia.PixelSize BitmapPixels => _bitmap.PixelSize;
+
+    /// <summary>Размер буфера, который реально отдаёт платформа (то, во что идёт отрисовка).</summary>
+    public Avalonia.PixelSize LockedBufferSize()
+    {
+        using var buffer = _bitmap.Lock();
+
+        return new Avalonia.PixelSize(buffer.Size.Width, buffer.Size.Height);
+    }
+
     public void ToggleLines() => DrawPaths = !DrawPaths;
 
     protected virtual void DrawInternal(SKCanvas canvas)
@@ -95,7 +109,11 @@ public abstract class Renderer
         var selectedObjectId = GetSelectedObjectId();
 
         using var buf = _bitmap.Lock();
-        var info = new SKImageInfo(Width, Height, SKColorType.Bgra8888);
+
+        // Размер берём у самого буфера: платформа может выдать не ровно то, что просили
+        // (на Android при RenderScaling != 1 бывало меньше), а рисовать в чужой по размеру
+        // буфер — это и «содержимое крупнее», и мусор по краям.
+        var info = new SKImageInfo(buf.Size.Width, buf.Size.Height, SKColorType.Bgra8888);
         using var surface = SKSurface.Create(info, buf.Address, buf.RowBytes);
 
         var canvas = surface.Canvas;

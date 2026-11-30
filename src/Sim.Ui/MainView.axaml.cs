@@ -191,7 +191,12 @@ public partial class MainView : UserControl
         // мир в клетках → пиксели картинки; зум и панорама применяются поверх этого
         var worldWidth = Math.Max(1, settings.MapWidth);
         var worldHeight = Math.Max(1, settings.MapHeight);
-        var pixelScale = new Sim.Geometry.Point((double)mapPixels / worldWidth, (double)mapPixels / worldHeight);
+        // Именно от фактического буфера: платформа может выдать меньше пикселей, чем просили
+        // (на Android при RenderScaling != 1), и тогда содержимое рисуется «крупнее», чем нужно.
+        var bitmapPixels = MapRenderer.LockedBufferSize();
+        var pixelScale = new Sim.Geometry.Point(
+            bitmapPixels.Width / (double)worldWidth,
+            bitmapPixels.Height / (double)worldHeight);
 
         MapRenderer.SetRenderScale(pixelScale);
 
@@ -211,8 +216,9 @@ public partial class MainView : UserControl
 
         // Одна строка с числами, по которым видно, совпадает ли нарисованное с местом на экране.
         // Нужна, пока разбираемся с масштабом на разных устройствах.
-        _viewInfo = $"битмап {mapPixels} px, бокс {mapSideDip:0}×{mapSideDip:0} DIP, "
-            + $"место {place.Width:0}×{place.Height:0} DIP, dpi {_dpiScale:0.##}";
+        _viewInfo = $"буфер {bitmapPixels.Width} px (просили {mapPixels}, pixelSize {MapRenderer.BitmapPixels.Width}), "
+            + $"бокс {mapSideDip:0}×{mapSideDip:0} DIP, место {place.Width:0}×{place.Height:0} DIP, "
+            + $"dpi {_dpiScale:0.##}, масштаб {MapRenderer.RenderScaleX:0.##} px/клетка";
 
         RefreshTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         RefreshTimer.Tick += (_, _) => RefreshPanels();
@@ -240,8 +246,9 @@ public partial class MainView : UserControl
                 _names[human.ObjectId] = human.Name;
 
             var info = WorldHost.GetWorldInfo().TrimEnd('\n');
+            var houseCells = _snapshot.Buildings.Count > 0 ? _snapshot.Buildings[0].Rect.Width : 0;
 
-            WorldInfoText.Text = $"{info}\nОтрисовка: {_viewInfo}";
+            WorldInfoText.Text = $"{info}\nОтрисовка: {_viewInfo}, дом {houseCells} клеток";
             UpdateSelectedInfo();
         }
         catch (Exception e)
