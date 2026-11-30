@@ -24,9 +24,10 @@
              одиночный тап = выбор объекта под пальцем. -->
         <Border Grid.Row="1" BorderThickness="1" BorderBrush="#999999" Name="MapHost">
             <Viewbox Stretch="Uniform">
-                <!-- Stretch=Uniform: если размер картинки и бокс почему-то разойдутся,
-                     битмап будет вписан, а не обрезан по краю. -->
-                <Image Name="MapImage" Stretch="Uniform" Width="800" Height="800"
+                <!-- Stretch=Fill: битмап всегда растягивается ровно на бокс картинки,
+                     поэтому он не может ни обрезаться, ни вылезти за край (бокс квадратный,
+                     битмап тоже — искажения нет). -->
+                <Image Name="MapImage" Stretch="Fill" Width="800" Height="800"
                        RenderOptions.BitmapInterpolationMode="None" />
             </Viewbox>
         </Border>

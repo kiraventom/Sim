@@ -62,6 +62,9 @@ public partial class MainView : UserControl
 
     private double _dpiScale = 1.0;
 
+    /// <summary>Размеры картинки и места под неё — для диагностики масштаба в панели мира.</summary>
+    private string _viewInfo = "—";
+
     private bool _started;
     private bool _paused;
 
@@ -166,8 +169,11 @@ public partial class MainView : UserControl
 
         _dpiScale = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1.0;
 
-        var mapArea = MapHost.Bounds.Width > 0 ? MapHost.Bounds : Bounds;
-        var mapPixels = (int)Math.Max(96, Math.Min(1600, Math.Min(mapArea.Width, mapArea.Height) * _dpiScale));
+        // Место под карту в DIP — ровно то, что видно на экране. Бокс картинки ставим равным
+        // ему, тогда Image нечего масштабировать и он не может ничего обрезать.
+        var place = MapHost.Bounds.Width > 1 && MapHost.Bounds.Height > 1 ? MapHost.Bounds : Bounds;
+        var mapSideDip = Math.Min(place.Width, place.Height);
+        var mapPixels = (int)Math.Clamp(mapSideDip * _dpiScale, 96, 1600);
 
         ZoomCalc = new ZoomCalculator();
         PanCalc = new PanCalculator();
@@ -197,11 +203,16 @@ public partial class MainView : UserControl
         // а не обрезка: раньше при Stretch=None битмап рисовался в натуральную величину
         // и обрезался по краю бокса — объекты выглядели в dpiScale раз крупнее, житель
         // «убегал за карту», и тап мимо нарисованного не попадал.
-        MapImage.Width = mapPixels / _dpiScale;
-        MapImage.Height = mapPixels / _dpiScale;
+        MapImage.Width = mapSideDip;
+        MapImage.Height = mapSideDip;
         MapRenderer.Run();
 
         MapSizeText.Text = $"карта {settings.MapWidth}×{settings.MapHeight} клеток";
+
+        // Одна строка с числами, по которым видно, совпадает ли нарисованное с местом на экране.
+        // Нужна, пока разбираемся с масштабом на разных устройствах.
+        _viewInfo = $"битмап {mapPixels} px, бокс {mapSideDip:0}×{mapSideDip:0} DIP, "
+            + $"место {place.Width:0}×{place.Height:0} DIP, dpi {_dpiScale:0.##}";
 
         RefreshTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         RefreshTimer.Tick += (_, _) => RefreshPanels();
@@ -228,7 +239,9 @@ public partial class MainView : UserControl
             foreach (var human in _snapshot.Humans)
                 _names[human.ObjectId] = human.Name;
 
-            WorldInfoText.Text = WorldHost.GetWorldInfo();
+            var info = WorldHost.GetWorldInfo().TrimEnd('\n');
+
+            WorldInfoText.Text = $"{info}\nОтрисовка: {_viewInfo}";
             UpdateSelectedInfo();
         }
         catch (Exception e)
