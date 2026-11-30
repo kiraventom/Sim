@@ -298,6 +298,56 @@ public static class Program
         Check(snapshot.Humans.Count == 20, $"в мире с препятствиями 20 жителей: {snapshot.Humans.Count}");
         Check(worldInfo?.Text?.Contains("Жителей: 20 (запрошено 20)") == true, "панель мира показывает 20 жителей");
 
+        // 7в. Мир как в жалобе: 200x200, один житель, без препятствий. Проверяем не только
+        // «житель есть», но и что он нарисован в масштабе ЭТОГО мира (дом 0.03 карты,
+        // житель 0.005) и что тап по нарисованному месту его выбирает. Раньше после смены
+        // мира карта рисовалась в масштабе предыдущего: житель «убегал за карту», тап мимо.
+        newWorldButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(200);
+
+        mapSizeBox.SelectedIndex = 0;   // 200 × 200
+        humansBox.Value = 1;
+        obstaclesBox.IsChecked = false;
+        seedBox.Text = "3";
+
+        createButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(2500);
+
+        pause.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));   // чтобы объекты не убежали
+        await Task.Delay(300);
+
+        snapshot = new EntitySnapshot();
+        view.WorldHostForTests.UpdateSnapshot(snapshot);
+
+        var worldSide = view.WorldHostForTests.WorldSize.Width;
+        var bitmap = map?.Source as WriteableBitmap;
+        var mapPixels = bitmap?.PixelSize.Width ?? 0;
+
+        var (houseW, houseH, _) = MeasureColor(bitmap, 240, 255, 255);   // Azure = дом
+        var (humanW, humanH, _) = MeasureColor(bitmap, 144, 238, 144);   // LightGreen = житель
+
+        var onlyHuman = snapshot.Humans.FirstOrDefault();
+        var expectedHouse = snapshot.Buildings.FirstOrDefault().Rect.Width * (double)mapPixels / worldSide;
+        var expectedHuman = onlyHuman.Rect.Width * (double)mapPixels / worldSide;
+
+        Results.Add($"масштаб отрисовки в мире {worldSide}: дом {houseW}x{houseH} px "
+            + $"(ожидалось {expectedHouse:0.0}), житель {humanW}x{humanH} px (ожидалось {expectedHuman:0.0}), "
+            + $"битмап {mapPixels}");
+
+        Check(worldSide == 200, $"мир 200×200: {worldSide}");
+        Check(snapshot.Humans.Count == 1, $"в мире один житель: {snapshot.Humans.Count}");
+        Check(Math.Abs(houseW - expectedHouse) <= 2, "дом нарисован в масштабе нового мира");
+        Check(Math.Abs(humanW - expectedHuman) <= 2, "житель нарисован в масштабе нового мира");
+
+        var tapHumanPoint = ToWindow(map, window, WorldCenter(onlyHuman.Rect, view.WorldHostForTests.WorldSize));
+        window.MouseDown(tapHumanPoint, MouseButton.Left);
+        window.MouseUp(tapHumanPoint, MouseButton.Left);
+        await Task.Delay(300);
+
+        Check(view.WorldHostForTests.SelectedObjectId == onlyHuman.ObjectId,
+            $"тап по жителю в новом мире выбирает его (id {onlyHuman.ObjectId}, "
+            + $"выбрано {view.WorldHostForTests.SelectedObjectId})");
+
         // 8. Скриншот открытого окна нового мира — отдельным файлом
         newWorldButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await Task.Delay(300);
@@ -1082,6 +1132,36 @@ public static class Program
             host.StopAsync().GetAwaiter().GetResult();
             host.Dispose();
         }
+    }
+
+    /// <summary>Габарит пятна заданного цвета в битмапе — проверка масштаба отрисовки.</summary>
+    private static (int Width, int Height, int Count) MeasureColor(WriteableBitmap bitmap, byte r, byte g, byte b)
+    {
+        if (bitmap is null)
+            return (0, 0, 0);
+
+        using var buffer = bitmap.Lock();
+        var bytes = new byte[buffer.RowBytes * buffer.Size.Height];
+        System.Runtime.InteropServices.Marshal.Copy(buffer.Address, bytes, 0, bytes.Length);
+
+        int minX = int.MaxValue, minY = int.MaxValue, maxX = -1, maxY = -1, count = 0;
+
+        for (var y = 0; y < buffer.Size.Height; ++y)
+        {
+            for (var x = 0; x < buffer.Size.Width; ++x)
+            {
+                var offset = y * buffer.RowBytes + x * 4;
+
+                if (bytes[offset + 0] != b || bytes[offset + 1] != g || bytes[offset + 2] != r)
+                    continue;
+
+                ++count;
+                minX = Math.Min(minX, x); maxX = Math.Max(maxX, x);
+                minY = Math.Min(minY, y); maxY = Math.Max(maxY, y);
+            }
+        }
+
+        return maxX < 0 ? (0, 0, 0) : (maxX - minX + 1, maxY - minY + 1, count);
     }
 
     private static int Report()

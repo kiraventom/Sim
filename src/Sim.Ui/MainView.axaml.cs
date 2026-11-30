@@ -98,8 +98,24 @@ public partial class MainView : UserControl
         SizeChanged += (_, _) => TryStart();
     }
 
-    /// <summary>Пикселей картинки на DIP — для перевода координат жестов.</summary>
-    private double PixelsPerDip => _dpiScale <= 0 ? 1 : _dpiScale;
+    /// <summary>
+    /// Пикселей картинки на DIP — для перевода координат жестов. Считается из реальных
+    /// размеров (битмап / бокс картинки), а не из RenderScaling: на Android DPI-метаданные
+    /// битмапа и масштаб экрана расходятся, и жёсткое «пиксели = DIP × RenderScaling»
+    /// промахивалось мимо нарисованного.
+    /// </summary>
+    private double PixelsPerDip
+    {
+        get
+        {
+            var boxWidth = MapImage.Bounds.Width > 0 ? MapImage.Bounds.Width : MapImage.Width;
+
+            if (MapRenderer is null || boxWidth <= 0 || double.IsNaN(boxWidth))
+                return _dpiScale <= 0 ? 1 : _dpiScale;
+
+            return MapRenderer.Width / boxWidth;
+        }
+    }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
@@ -173,9 +189,16 @@ public partial class MainView : UserControl
 
         MapRenderer.SetRenderScale(pixelScale);
 
+        MapImage.Source = MapRenderer.Bitmap;
+
+        // Бокс картинки в DIP: битмап физических пикселей mapPixels при масштабе экрана dpiScale
+        // занимает ровно mapPixels/dpiScale DIP — при таком боксе карта рисуется 1:1 и резко.
+        // Если RenderScaling соврёт, вписыванием займётся Viewbox (Image.Stretch=Uniform),
+        // а не обрезка: раньше при Stretch=None битмап рисовался в натуральную величину
+        // и обрезался по краю бокса — объекты выглядели в dpiScale раз крупнее, житель
+        // «убегал за карту», и тап мимо нарисованного не попадал.
         MapImage.Width = mapPixels / _dpiScale;
         MapImage.Height = mapPixels / _dpiScale;
-        MapImage.Source = MapRenderer.Bitmap;
         MapRenderer.Run();
 
         MapSizeText.Text = $"карта {settings.MapWidth}×{settings.MapHeight} клеток";
