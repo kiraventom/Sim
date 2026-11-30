@@ -93,6 +93,10 @@ public partial class MainView : UserControl
         MapSizeBox.ItemsSource = MapSizeNames;
         MapSizeBox.SelectedIndex = DefaultSizeIndex;
 
+        // Растяжение задаём здесь, а не только в XAML: если компиляция разметки почему-то
+        // не подхватит значение, картинка нарисуется в натуральную величину и обрежется.
+        MapImage.Stretch = Avalonia.Media.Stretch.Fill;
+
         MapImage.PointerPressed += OnMapPointerPressed;
         MapImage.PointerMoved += OnMapPointerMoved;
         MapImage.PointerReleased += OnMapPointerReleased;
@@ -208,17 +212,20 @@ public partial class MainView : UserControl
         // а не обрезка: раньше при Stretch=None битмап рисовался в натуральную величину
         // и обрезался по краю бокса — объекты выглядели в dpiScale раз крупнее, житель
         // «убегал за карту», и тап мимо нарисованного не попадал.
-        MapImage.Width = mapSideDip;
-        MapImage.Height = mapSideDip;
+        // Бокс = собственный DIP-размер битмапа. Если платформа считает его по DPI, это ровно
+        // место под карту; если игнорирует DPI (тогда натуральный размер «в пикселях»),
+        // бокс будет больше места — и его впишет Viewbox, а не обрежет Image.
+        MapImage.Width = MapRenderer.Bitmap.Size.Width;
+        MapImage.Height = MapRenderer.Bitmap.Size.Height;
         MapRenderer.Run();
 
         MapSizeText.Text = $"карта {settings.MapWidth}×{settings.MapHeight} клеток";
 
         // Одна строка с числами, по которым видно, совпадает ли нарисованное с местом на экране.
         // Нужна, пока разбираемся с масштабом на разных устройствах.
-        _viewInfo = $"буфер {bitmapPixels.Width} px (просили {mapPixels}, pixelSize {MapRenderer.BitmapPixels.Width}), "
-            + $"бокс {mapSideDip:0}×{mapSideDip:0} DIP, место {place.Width:0}×{place.Height:0} DIP, "
-            + $"dpi {_dpiScale:0.##}, масштаб {MapRenderer.RenderScaleX:0.##} px/клетка";
+        _viewInfo = $"буфер {bitmapPixels.Width} px (просили {mapPixels}), "
+            + $"место {place.Width:0}×{place.Height:0} DIP, dpi {_dpiScale:0.##}, "
+            + $"масштаб {MapRenderer.RenderScaleX:0.##} px/клетка, зум {ZoomCalc.Zoom:0.00}";
 
         RefreshTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         RefreshTimer.Tick += (_, _) => RefreshPanels();
@@ -247,8 +254,10 @@ public partial class MainView : UserControl
 
             var info = WorldHost.GetWorldInfo().TrimEnd('\n');
             var houseCells = _snapshot.Buildings.Count > 0 ? _snapshot.Buildings[0].Rect.Width : 0;
+            var box = MapImage.Bounds;
 
-            WorldInfoText.Text = $"{info}\nОтрисовка: {_viewInfo}, дом {houseCells} клеток";
+            WorldInfoText.Text = $"{info}\nОтрисовка: {_viewInfo}, дом {houseCells} клеток"
+                + $", картинка {box.Width:0}×{box.Height:0} DIP ({MapImage.Stretch})";
             UpdateSelectedInfo();
         }
         catch (Exception e)

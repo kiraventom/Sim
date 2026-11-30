@@ -27,7 +27,7 @@
                 <!-- Stretch=Fill: битмап всегда растягивается ровно на бокс картинки,
                      поэтому он не может ни обрезаться, ни вылезти за край (бокс квадратный,
                      битмап тоже — искажения нет). -->
-                <Image Name="MapImage" Stretch="Fill" Width="800" Height="800"
+                <Image Name="MapImage" Stretch="Fill" Width="400" Height="400"
                        RenderOptions.BitmapInterpolationMode="None" />
             </Viewbox>
         </Border>
