@@ -82,15 +82,29 @@ internal sealed class PathFinder(TerrainGrid terrain)
     /// в долях карты (нужен, чтобы сравнивать снос с собственной скоростью).
     /// </summary>
     public bool TryFind(Point from, Point to, ICostField field, PathOptions options, double nominalStep, out Path path, out double time)
+        => TryFind(from, to, field, options, nominalStep, 0, out path, out time);
+
+    /// <summary>
+    /// То же, но с общим дедлайном на весь тик: <paramref name="deadline"/> в тиках
+    /// <see cref="Stopwatch"/> (0 — только свой бюджет на поиск). Свой предел
+    /// <see cref="SearchBudgetMilliseconds"/> остаётся, но берётся тот, что наступит раньше:
+    /// один длинный обход не должен съедать весь период тика.
+    /// </summary>
+    public bool TryFind(Point from, Point to, ICostField field, PathOptions options, double nominalStep, long deadline, out Path path, out double time)
     {
         path = null;
         time = 0;
         LastSearchAborted = false;
 
-        var deadline = Stopwatch.GetTimestamp() + (long)(SearchBudgetMilliseconds * Stopwatch.Frequency / 1000.0);
-
         if (from.IsInvalid() || to.IsInvalid() || terrain.Size == 0)
             return false;
+
+        var searchDeadline = Stopwatch.GetTimestamp() + (long)(SearchBudgetMilliseconds * Stopwatch.Frequency / 1000.0);
+
+        if (deadline > 0 && deadline < searchDeadline)
+            searchDeadline = deadline;
+
+        var postDeadline = deadline > 0 ? deadline : long.MaxValue;
 
         EnsureBuffers(terrain.Size);
 
@@ -100,12 +114,12 @@ internal sealed class PathFinder(TerrainGrid terrain)
         if (startCell < 0 || goalCell < 0)
             return false;
 
-        var cells = Search(startCell, goalCell, field, options, nominalStep, deadline);
+        var cells = Search(startCell, goalCell, field, options, nominalStep, searchDeadline);
 
         if (cells is null)
             return false;
 
-        var points = BuildPoints(from, to, cells, field, options, nominalStep);
+        var points = BuildPoints(from, to, cells, field, options, nominalStep, postDeadline);
 
         if (points.Count < 2)
             return false;
@@ -263,7 +277,7 @@ internal sealed class PathFinder(TerrainGrid terrain)
     }
 
     /// <summary>Точки пути: старт, повороты по клеткам, сглаживание и точная цель в конце.</summary>
-    private List<Point> BuildPoints(Point from, Point to, List<int> cells, ICostField field, PathOptions options, double nominalStep)
+    private List<Point> BuildPoints(Point from, Point to, List<int> cells, ICostField field, PathOptions options, double nominalStep, long deadline)
     {
         var raw = new List<Point>(cells.Count + 2) { from };
 
@@ -280,7 +294,7 @@ internal sealed class PathFinder(TerrainGrid terrain)
         // видимости. Иначе снос тащит жителя вдоль реки и он застревает.
         var normalized = NormalizeCrossings(Compress(raw), options);
 
-        return Smooth(normalized, field, options, nominalStep);
+        return Smooth(normalized, field, options, nominalStep, deadline);
     }
 
     /// <summary>
@@ -428,7 +442,7 @@ internal sealed class PathFinder(TerrainGrid terrain)
     /// это не делает путь дольше по времени. Иначе прямой отрезок «склеивает» спланированный
     /// обход: ровно так река превращалась в «иду напрямую против течения».
     /// </summary>
-    private List<Point> Smooth(List<Point> points, ICostField field, PathOptions options, double nominalStep)
+    private List<Point> Smooth(List<Point> points, ICostField field, PathOptions options, double nominalStep, long deadline)
     {
         if (points.Count <= 2)
             return points;
@@ -436,8 +450,40 @@ internal sealed class PathFinder(TerrainGrid terrain)
         var result = new List<Point>(points.Count) { points[0] };
         var index = 0;
 
+        // Цена прохода по уже имеющимся участкам — один раз на весь путь.
+        //
+        // Раньше IsShortcutWorthIt для КАЖДОГО кандидата заново складывал цены
+        // всех участков между index и candidate (до 12 кандидатов × 12 участков × 64 выборки
+        // на участок). Именно эта арифметика и делала длинный план в десятки миллисекунд.
+        // С префиксными суммами результат тот же, а работы на порядок меньше.
+        var prefix = new double[points.Count];
+
+        for (int i = 1; i < points.Count; ++i)
+        {
+            if (Stopwatch.GetTimestamp() > deadline)
+            {
+                for (int k = 1; k < points.Count; ++k)
+                    result.Add(points[k]);
+
+                return result;
+            }
+
+            prefix[i] = prefix[i - 1] + SegmentCost(points[i - 1], points[i], field, options, nominalStep);
+        }
+
         while (index < points.Count - 1)
         {
+            // сглаживание — самая дорогая часть плана (окно кандидатов × проверка видимости
+            // по клеткам). Не успели в бюджет тика — отдаём остаток как есть: путь верный,
+            // просто из большего числа узлов
+            if (Stopwatch.GetTimestamp() > deadline)
+            {
+                for (int i = index + 1; i < points.Count; ++i)
+                    result.Add(points[i]);
+
+                return result;
+            }
+
             var next = index + 1;
             var limit = Math.Min(points.Count - 1, index + SMOOTH_WINDOW);
 
@@ -446,7 +492,7 @@ internal sealed class PathFinder(TerrainGrid terrain)
                 if (!IsSegmentClear(points[index], points[candidate], options))
                     continue;
 
-                if (!IsShortcutWorthIt(points, index, candidate, field, options, nominalStep))
+                if (!IsShortcutWorthIt(points, index, candidate, prefix, field, options, nominalStep))
                     continue;
 
                 next = candidate;
@@ -461,13 +507,17 @@ internal sealed class PathFinder(TerrainGrid terrain)
     }
 
     /// <summary>Не длиннее ли прямой отрезок, чем обход по точкам маршрута.</summary>
-    private bool IsShortcutWorthIt(List<Point> points, int from, int to, ICostField field, PathOptions options, double nominalStep)
+    private bool IsShortcutWorthIt(
+        List<Point> points,
+        int from,
+        int to,
+        double[] prefix,
+        ICostField field,
+        PathOptions options,
+        double nominalStep)
     {
         var straight = SegmentCost(points[from], points[to], field, options, nominalStep);
-        var through = 0.0;
-
-        for (int i = from + 1; i <= to; ++i)
-            through += SegmentCost(points[i - 1], points[i], field, options, nominalStep);
+        var through = prefix[to] - prefix[from];
 
         return straight <= through * SHORTCUT_TOLERANCE;
     }

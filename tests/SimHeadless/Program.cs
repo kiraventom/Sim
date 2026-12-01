@@ -70,6 +70,9 @@ public static class Program
         if (args.Contains("--bench"))
             return Bench.Run(args.Contains("--big"));
 
+        if (args.Contains("--live"))
+            return Bench.RunLive(args.Contains("--big"));
+
         var outPath = args.FirstOrDefault(a => !a.StartsWith("--")) ?? "/tmp/sim-ui.png";
 
         Diagnostics.Handler = (source, exception) => Console.WriteLine($"[diag] {source}: {exception}");
@@ -634,6 +637,9 @@ public static class Program
         var first = new Dictionary<int, Point>();
         var last = new Dictionary<int, Point>();
 
+        // кто вообще получал маршрут из потока поиска за это время
+        var withPath = new HashSet<int>();
+
         var started = DateTime.UtcNow;
 
         while (DateTime.UtcNow - started < TimeSpan.FromSeconds(4))
@@ -647,6 +653,9 @@ public static class Program
                 first.TryAdd(human.ObjectId, point);
                 last[human.ObjectId] = point;
             }
+
+            foreach (var part in snapshot.PathParts)
+                withPath.Add(part.ObjectId);
         }
 
         var moved = 0;
@@ -670,6 +679,13 @@ public static class Program
         Results.Add($"залипание: сдвинулись {moved} из {considered} жителей за 4 с");
 
         Check(considered > 0 && moved >= considered * 8 / 10, "жители не залипают: двигается большинство");
+
+        // Маршруты строит отдельный поток (PathPlanner). Если он не работает, жители
+        // идут боковыми шагами и «не залипают» — то есть предыдущая проверка это
+        // не поймает. Поэтому смотрим, что маршруты действительно приходят.
+        Results.Add($"маршруты из потока поиска: получили {withPath.Count} из {considered} жителей");
+
+        Check(withPath.Count >= Math.Max(1, considered / 2), "маршруты приходят из потока планировщика");
     }
 
     private readonly record struct SpeedSample(double Measured, double Factor, double Drift);
@@ -997,7 +1013,11 @@ public static class Program
 
         for (int attempt = 0; attempt < 12 && !plan.IsReady; ++attempt)
         {
-            profiler.BeginTick();
+            // Здесь проверяется ГЕОМЕТРИЯ перехода, а не цена плана в тике: бюджет
+            // времени тика (PathProfiler.TickBudgetMilliseconds) в реальном мире
+            // может оборвать третий поиск — и тогда план честно получается другим,
+            // хотя геометрия в порядке. Цену тика сторожит --bench.
+            profiler.BeginUnlimitedTick();
             plan = profiler.Plan(start, target, 0.0025);
 
             if (!plan.IsReady && plan.Kind == PathProfileKind.Pending)
