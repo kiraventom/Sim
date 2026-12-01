@@ -3,6 +3,7 @@ using Sim.Geometry;
 using Sim.Model.Entities;
 using SkiaSharp;
 using System;
+using System.Diagnostics;
 
 namespace Sim.View;
 
@@ -28,6 +29,24 @@ public abstract class Renderer
     public Func<int, string> LabelFor { get; init; } = id => id.ToString();
 
     private long LastDrawnVersion = -1;
+
+    // --- замеры отрисовки --------------------------------------------------
+
+    /// <summary>
+    /// Сколько кадров реально нарисовано за последнюю секунду и сколько стоит один кадр.
+    ///
+    /// Нужно, чтобы отличить «тормозит тик» от «тормозит отрисовка» на устройстве:
+    /// тик отчитывается в панели мира, кадры — здесь.
+    /// </summary>
+    public double FramesPerSecond { get; private set; }
+    public double FrameMsAverage { get; private set; }
+    public double FrameMsMax { get; private set; }
+
+    private readonly Stopwatch _frameWatch = new();
+    private long _framesSinceMark;
+    private double _frameMsSum;
+    private double _frameMsWindowMax;
+    private long _frameMark = Stopwatch.GetTimestamp();
 
     protected Point RenderScale = new Point(1.0, 1.0);
     protected virtual bool DrawPaths { get; private set; } = true;
@@ -105,6 +124,8 @@ public abstract class Renderer
 
         LastDrawnVersion = version;
 
+        _frameWatch.Restart();
+
         ClampPan();
 
         UpdateSnapshot(_snapshot);
@@ -129,7 +150,38 @@ public abstract class Renderer
         DrawInternal(canvas);
 
         AfterDraw?.Invoke();
+
+        AccountFrame();
     }
+
+    /// <summary>Учесть кадр: раз в секунду обновляем «кадров/с» и цену кадра.</summary>
+    private void AccountFrame()
+    {
+        var milliseconds = _frameWatch.Elapsed.TotalMilliseconds;
+
+        ++_framesSinceMark;
+        _frameMsSum += milliseconds;
+
+        if (milliseconds > _frameMsWindowMax)
+            _frameMsWindowMax = milliseconds;
+
+        var now = Stopwatch.GetTimestamp();
+        var elapsed = (now - _frameMark) / (double)Stopwatch.Frequency;
+
+        if (elapsed < 1.0)
+            return;
+
+        FramesPerSecond = _framesSinceMark / elapsed;
+        FrameMsAverage = _framesSinceMark > 0 ? _frameMsSum / _framesSinceMark : 0;
+        FrameMsMax = _frameMsWindowMax;
+        _framesSinceMark = 0;
+        _frameMsSum = 0;
+        _frameMsWindowMax = 0;
+        _frameMark = now;
+    }
+
+    /// <summary>Строка для диагностической панели.</summary>
+    public string FrameInfo => $"Кадры: {FramesPerSecond:0}/с, среднее {FrameMsAverage:0.0} мс, макс {FrameMsMax:0.0} мс";
 
     private void DrawBackground(SKCanvas canvas)
     {

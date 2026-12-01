@@ -28,7 +28,12 @@ internal abstract class Movable : SimObject
     private int StillTicks;
     private int NoApproachTicks;
 
+    /// <summary>Прямые маршруты считаем здесь же, в тике: это одна проверка по клеткам.</summary>
     private PathProfiler Profiler { get; }
+
+    /// <summary>Всё остальное ищет отдельный поток — A* в тик не влезает.</summary>
+    private PathPlanner Planner { get; }
+
     private TerrainGrid Terrain { get; }
 
     /// <summary>Текущий план движения. Пустой, пока бюджет поиска на тик не дал его построить.</summary>
@@ -45,9 +50,10 @@ internal abstract class Movable : SimObject
 
     public override bool HasCollision { get; } = false;
 
-    public Movable(PathProfiler profiler, TerrainGrid terrain, int id, Size size) : base(id, size)
+    public Movable(PathProfiler profiler, PathPlanner planner, TerrainGrid terrain, int id, Size size) : base(id, size)
     {
         Profiler = profiler;
+        Planner = planner;
         Terrain = terrain;
     }
 
@@ -91,13 +97,6 @@ internal abstract class Movable : SimObject
 
     private void UpdateProfile(Point pos)
     {
-        if (PathCooldown > 0)
-        {
-            --PathCooldown;
-            FallbackStep = SafeStep(pos, PlanTarget);
-            return;
-        }
-
         if (Profile.IsReady)
         {
             Path.UpdateTarget(pos);
@@ -109,33 +108,65 @@ internal abstract class Movable : SimObject
             Profile = PathProfile.None;
         }
 
+        // готовый маршрут от потока поиска забираем до всего остального: пока он ехал,
+        // житель шёл прямым/боковым шагом, и это могло уже привести его к цели
+        if (Planner.TryTake(Id, out var planned))
+        {
+            if (planned.IsReady && IsSameGoal(planned.Path.End, PlanTarget))
+            {
+                Profile = planned;
+                return;
+            }
+
+            if (planned.Kind == PathProfileKind.Failed)
+            {
+                // маршрута нет совсем — задача недостижима, её надо бросить,
+                // иначе житель будет просить её бесконечно
+                PathCooldown = FAILED_PATH_COOLDOWN;
+                FallbackStep = SafeStep(pos, PlanTarget);
+                OnPathBuildFailed();
+                return;
+            }
+
+            // план пришёл под старую цель (житель успел сменить задачу) — просто выкидываем
+        }
+
+        if (PathCooldown > 0)
+        {
+            --PathCooldown;
+            FallbackStep = SafeStep(pos, PlanTarget);
+            return;
+        }
+
         var target = GetNewTarget();
         PlanTarget = target;
 
         if (CMP.Equals(pos, target))
             return;
 
-        var profile = Profiler.Plan(pos, GetPlanningTarget(pos, target), Speed);
+        var planningTarget = GetPlanningTarget(pos, target);
 
-        switch (profile.Kind)
+        // прямая по обычной земле — единственный случай, который считаем прямо в тике:
+        // он стоит одну проверку по клеткам, а ждать его из потока поиска — лишний тик
+        if (Profiler.TryBuildDirect(pos, planningTarget, out var direct))
         {
-            case PathProfileKind.Pending:
-                // бюджет поиска на этот тик исчерпан — идём к цели напрямую, обходя вбок
-                // то, во что входить нельзя: стоять нельзя, это и выглядело как «залипание»
-                FallbackStep = SafeStep(pos, target);
-                return;
-
-            case PathProfileKind.Failed:
-                PathCooldown = FAILED_PATH_COOLDOWN;
-                FallbackStep = SafeStep(pos, target);
-                OnPathBuildFailed();
-                return;
-
-            default:
-                Profile = profile;
-                return;
+            Profile = direct;
+            return;
         }
+
+        // маршрут ищем в отдельном потоке: A* на телефоне стоит десятки миллисекунд
+        // и в тик не влезает. Пока считают — идём к цели напрямую, обходя вбок то,
+        // во что входить нельзя (стоять нельзя, это и выглядело как «залипание»)
+        Planner.TryRequest(Id, pos, planningTarget, Speed);
+        FallbackStep = SafeStep(pos, target);
     }
+
+    /// <summary>
+    /// Тот ли это маршрут, который житель просил. Пока поиск шёл, задача могла смениться
+    /// (например, житель вошёл в дом), и чужой маршрут ведёт в старую точку.
+    /// </summary>
+    private static bool IsSameGoal(Point routeEnd, Point planTarget) =>
+        !planTarget.IsInvalid() && CMP.Equals(routeEnd, planTarget, 0.02);
 
     /// <summary>
     /// Куда планировать. Если житель в воде — сначала на берег: до него близко, такой поиск

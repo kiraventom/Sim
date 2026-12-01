@@ -57,7 +57,7 @@ public readonly struct Rect
 
     public static bool ClampToMap(ref Rect rect)
     {
-        var oldRect = rect;
+        var before = rect;
 
         var x = Math.Max(0, rect.Left);
         var y = Math.Max(0, rect.Top);
@@ -75,8 +75,23 @@ public readonly struct Rect
             y = 1.0 - height;
 
         rect = new Rect(new Point(x + width / 2, y + width / 2), new Size(width, height));
-        return oldRect != rect;
+
+        // Сравниваем с допуском, а не точка-в-точку. Пересборка прямоугольника через
+        // «центр − половина + половина» даёт ошибку в 1 ULP примерно на каждый тысячный
+        // прямоугольник, и тогда функция врала «прижали», хотя ничего не прижала.
+        // Из-за этого Map.TryMove писал в лог на каждом тике (см. его комментарий).
+        return !IsSame(before, rect);
     }
+
+    /// <summary>Совпадают ли прямоугольники: с точностью до шума округления.</summary>
+    private static bool IsSame(Rect a, Rect b) =>
+        Math.Abs(a.Pos.X - b.Pos.X) < SAME_EPSILON
+        && Math.Abs(a.Pos.Y - b.Pos.Y) < SAME_EPSILON
+        && Math.Abs(a.Width - b.Width) < SAME_EPSILON
+        && Math.Abs(a.Height - b.Height) < SAME_EPSILON;
+
+    /// <summary>Порог «это то же самое»: на карте [0..1] это заведомо шум округления.</summary>
+    private const double SAME_EPSILON = 1e-12;
 
     public RectI ToRectI() => new RectI(TopLeft.ToPointI(), Size.ToSizeI());
 

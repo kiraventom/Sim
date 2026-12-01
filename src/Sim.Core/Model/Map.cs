@@ -103,8 +103,13 @@ internal class Map
 
         var newRect = oldRect.Offset(offset);
 
-        if (Rect.ClampToMap(ref newRect))
-            Logger.LogInformation("{NewRect} was clamped to map", newRect);
+        // Прижатие к краю карты — обычное дело (житель упёрся в границу), а TryMove
+        // зовётся на каждого подвижного объекта каждый тик. Информационный лог здесь
+        // стоил дорого: в живом мире с 30 жителями он писал сотни строк в секунду
+        // (console + файл, на Android — logcat + /sdcard), и поток мира буксовал,
+        // отчего у ВСЕХ жителей одновременно падала скорость. Только trace.
+        if (Rect.ClampToMap(ref newRect) && Logger.IsEnabled(LogLevel.Trace))
+            Logger.LogTrace("{NewRect} was clamped to map", newRect);
 
         // после прижатия к карте фактическое смещение может быть меньше запрошенного
         var effective = newRect.Pos - oldRect.Pos;

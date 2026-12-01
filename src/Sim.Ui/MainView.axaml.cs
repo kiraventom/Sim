@@ -330,7 +330,11 @@ public partial class MainView : UserControl
             foreach (var human in _snapshot.Humans)
                 _names[human.ObjectId] = human.Name;
 
-            WorldInfoText.Text = WorldHost.GetWorldInfo();
+            // Строка про тик и строка про кадры — измерительная пара: шаг жителя
+            // фиксирован за тик, поэтому «плывёт скорость» видно по «Тик: N/с»,
+            // а дёрганая картинка при 60/с — по «Кадры: M/с».
+            WorldInfoText.Text = WorldHost.GetWorldInfo()
+                + (MapRenderer is null ? string.Empty : Environment.NewLine + MapRenderer.FrameInfo);
             UpdateSelectedInfo();
         }
         catch (Exception e)
