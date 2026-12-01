@@ -110,6 +110,7 @@ public class HostBuilder
             .AddSingleton<TerrainGrid>()
             .AddSingleton<PathFinder>()
             .AddSingleton<PathProfiler>()
+            .AddSingleton<PathPlanner>()
             .AddSingleton<ObjectInfoBuilder>()
             .AddSingleton<EntityBuilder>()
             .AddSingleton<EntityCache>()

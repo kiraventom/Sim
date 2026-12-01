@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Sim.Geometry;
 using Sim.Host;
 using Sim.Model;
@@ -79,6 +80,16 @@ internal static class Bench
 
         Print("тик мира (Tick + снапшот)", tickTimes, allocated / 3000.0);
 
+        // Сколько тиков не влезло в период 60 Гц и сколько времени это съело: шаг жителя
+        // фиксирован за тик, поэтому именно эти тики и ощущаются как «все разом замедлились».
+        var period = 1000.0 / Sim.Model.World.TICKS_PER_SECOND;
+        var lateTicks = tickTimes.Count(time => time > period);
+        var lostMilliseconds = tickTimes.Where(time => time > period).Sum(time => time - period);
+
+        Console.WriteLine($"  дольше периода ({period:0.0} мс): {lateTicks} из {tickTimes.Count} тиков"
+                          + $" ({100.0 * lateTicks / tickTimes.Count:0.00}%), потеряно {lostMilliseconds / tickTimes.Count:0.00} мс на тик в среднем"
+                          + $", фактическая частота {1000.0 / tickTimes.Average():0} тиков/с");
+
         var worst = tickTimes
             .Select((time, index) => (time, index))
             .OrderByDescending(pair => pair.time)
@@ -104,7 +115,8 @@ internal static class Bench
             var to = new Point(random.NextDouble(), random.NextDouble());
             var list = (to - from).Length < 0.35 ? shortPaths : longPaths;
 
-            profiler.BeginTick();
+            // без ограничения по времени — иначе замеряли бы только то, сколько успели
+            profiler.BeginUnlimitedTick();
 
             var sw = Stopwatch.StartNew();
             profiler.Plan(from, to, 0.0025);
@@ -115,6 +127,14 @@ internal static class Bench
 
         Print("маршрут «рядом»", shortPaths, null);
         Print("маршрут «через карту»", longPaths, null);
+
+        // --- сколько строк лога позволить себе в тике ------------------------
+        // Информационный лог в тике раньше писал сотни строк в секунду (прижатие к краю
+        // карты логировалось через Map.TryMove). Здесь видно, во что обходится строка.
+        var logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("bench");
+        var logTimes = Measure(() => logger.LogInformation("Проверка строки лога: {Value}", 1), 200);
+        Print("одна строка Information", logTimes, null);
+        Console.WriteLine($"  триста таких строк в секунду — это {logTimes.Average() * 300:0} мс процессорного времени в секунду");
 
         // --- цели «погулять» -------------------------------------------------
         var wander = Measure(() => map.RandomFreeRectForPath(new Size(0.005, 0.005)), 300);
@@ -157,6 +177,59 @@ internal static class Bench
         // --- сборки мусора за время замеров ----------------------------------
         Console.WriteLine($"GC: {GC.CollectionCount(0)} gen0, {GC.CollectionCount(1)} gen1, {GC.CollectionCount(2)} gen2, "
                           + $"куча {GC.GetTotalMemory(false) / 1024 / 1024} МБ");
+
+        host.StopAsync().GetAwaiter().GetResult();
+        host.Dispose();
+
+        return 0;
+    }
+
+    /// <summary>
+    /// Живой прогон: мир тикает своим обычным циклом (PeriodicTimer 60 Гц), и мы считаем,
+    /// сколько тиков он реально отдал за секунду.
+    ///
+    /// Это главный показатель «плывёт скорость или нет»: шаг жителя фиксирован за тик,
+    /// поэтому фактическая частота тиков = фактическая скорость жителей.
+    /// </summary>
+    public static int RunLive(bool big)
+    {
+        var settings = big
+            ? new WorldSettings(HumansCount: 30, ObstaclesCount: 160, MapWidth: 1000, MapHeight: 1000)
+            : new WorldSettings(HumansCount: 20, ObstaclesCount: 160, MapWidth: 1000, MapHeight: 1000);
+
+        var host = Sim.Host.HostBuilder.Create().UseSettings(settings).Build();
+        var world = host.Services.GetRequiredService<World>();
+        var worldHost = host.Services.GetServices<IHostedService>().OfType<IWorldHost>().First();
+
+        var ticks = 0;
+        world.AfterTick += () => Interlocked.Increment(ref ticks);
+
+        host.Start();
+
+        // даём миру развернуться (расстановка, прогрев) и только потом начинаем считать
+        Thread.Sleep(1500);
+        Interlocked.Exchange(ref ticks, 0);
+
+        const int seconds = 10;
+        var rates = new List<double>();
+        var previous = 0;
+
+        for (int second = 0; second < seconds; ++second)
+        {
+            Thread.Sleep(1000);
+
+            var now = Volatile.Read(ref ticks);
+            rates.Add(now - previous);
+            previous = now;
+        }
+
+        var sorted = rates.OrderBy(rate => rate).ToArray();
+
+        Console.WriteLine($"мир: {settings.HumansCount} жителей, {settings.ObstaclesCount} препятствий, {settings.MapWidth}×{settings.MapHeight}");
+        Console.WriteLine($"такт: {string.Join(" ", rates.Select(rate => rate.ToString()))}");
+        Console.WriteLine($"тиков/с: медиана {sorted[sorted.Length / 2]:0}, минимум {sorted[0]}, максимум {sorted[^1]},"
+                          + $" среднее {rates.Average():0.0} (номинал {World.TICKS_PER_SECOND})");
+        Console.WriteLine(worldHost.GetWorldInfo().Replace(Environment.NewLine, " | "));
 
         host.StopAsync().GetAwaiter().GetResult();
         host.Dispose();
