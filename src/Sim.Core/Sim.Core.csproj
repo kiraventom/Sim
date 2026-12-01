@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Ядро симуляции: геометрия, мир, хост, рендеринг в WriteableBitmap.
+       Ничего платформенного (окон, activity, клавиатуры) здесь нет. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Sim</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- headless-тесты проверяют внутренности мира: сетку местности, поиск пути, правила -->
+    <InternalsVisibleTo Include="SimHeadless" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="SkiaSharp" Version="$(SkiaSharpVersion)" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="$(ExtensionsVersion)" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="$(ExtensionsVersion)" />
+    <PackageReference Include="Serilog" Version="4.3.1" />
+    <PackageReference Include="Serilog.Extensions.Hosting" Version="10.0.0" />
+    <PackageReference Include="Serilog.Sinks.Console" Version="6.1.1" />
+    <PackageReference Include="Serilog.Sinks.File" Version="7.0.0" />
+    <PackageReference Include="Serilog.Sinks.Observable" Version="3.0.0" />
+  </ItemGroup>
+
+</Project>
