@@ -62,6 +62,10 @@ public partial class MainView : UserControl
 
     private double _dpiScale = 1.0;
 
+    /// <summary>Место под карту на экране (DIP) и его меньшая сторона — та, что задаёт бокс.</summary>
+    private Size _placeSize;
+    private double _mapSideDip;
+
     /// <summary>Размеры картинки и места под неё — для диагностики масштаба в панели мира.</summary>
     private string _viewInfo = "—";
 
@@ -103,6 +107,10 @@ public partial class MainView : UserControl
         MapImage.PointerCaptureLost += (_, _) => ResetPointers();
 
         SizeChanged += (_, _) => TryStart();
+
+        // Место под карту может измениться и без смены масштаба — поворот экрана, ресайз окна.
+        // Тогда пересчитываем бокс и просим картинку в новом числе пикселей.
+        MapHost.SizeChanged += (_, _) => RescaleMapView();
     }
 
     /// <summary>
@@ -127,11 +135,20 @@ public partial class MainView : UserControl
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
+
+        // Масштаб экрана может стать известен только после первого layout-прохода
+        // (на X11 — когда придут настройки Xft.dpi). Поэтому слушаем его смену.
+        if (TopLevel.GetTopLevel(this) is TopLevel top)
+            top.ScalingChanged += OnScalingChanged;
+
         TryStart();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        if (TopLevel.GetTopLevel(this) is TopLevel top)
+            top.ScalingChanged -= OnScalingChanged;
+
         StopSimulation();
         base.OnDetachedFromVisualTree(e);
     }
@@ -171,18 +188,39 @@ public partial class MainView : UserControl
 
         WorldHost = Host.Services.GetServices<IHostedService>().OfType<IWorldHost>().First();
 
-        _dpiScale = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1.0;
-
-        // Место под карту в DIP — ровно то, что видно на экране. Бокс картинки ставим равным
-        // ему, тогда Image нечего масштабировать и он не может ничего обрезать.
-        var place = MapHost.Bounds.Width > 1 && MapHost.Bounds.Height > 1 ? MapHost.Bounds : Bounds;
-        var mapSideDip = Math.Min(place.Width, place.Height);
-        var mapPixels = (int)Math.Clamp(mapSideDip * _dpiScale, 96, 1600);
+        _dpiScale = CurrentRenderScaling();
 
         ZoomCalc = new ZoomCalculator();
         PanCalc = new PanCalculator();
 
-        MapRenderer = new MapRenderer(mapPixels, mapPixels, _dpiScale, ZoomCalc, PanCalc)
+        MeasureMapPlace();
+        AttachMapView();
+
+        RefreshTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        RefreshTimer.Tick += (_, _) => RefreshPanels();
+        RefreshTimer.Start();
+
+        ResetPointers();
+        UpdateViewHint();
+        RefreshPanels();
+    }
+
+    /// <summary>
+    /// Создать рендерер под фактическое место под карту и привязать битмап к картинке.
+    /// Вызывается и при старте мира, и когда платформа сообщает про смену масштаба
+    /// (без этого первый мир оставался нарисованным в старом масштабе — мыльным).
+    /// </summary>
+    private void AttachMapView()
+    {
+        // Сколько просим пикселей у платформы: ровно столько, сколько физических
+        // пикселей занимает место под карту. Только от этого зависит резкость.
+        var worldWidth = Math.Max(1, _settings.MapWidth);
+        var worldHeight = Math.Max(1, _settings.MapHeight);
+
+        var mapPixels = (int)Math.Clamp(_mapSideDip * _dpiScale, 96, 1600);
+        var bitmapPixels = new PixelSize(mapPixels, mapPixels);
+
+        MapRenderer = new MapRenderer(mapPixels, mapPixels, ZoomCalc, PanCalc)
         {
             LabelFor = LabelFor,
             UpdateSnapshot = WorldHost.UpdateSnapshot,
@@ -192,12 +230,9 @@ public partial class MainView : UserControl
 
         MapRenderer.AfterDraw += MapImage.InvalidateVisual;
 
-        // мир в клетках → пиксели картинки; зум и панорама применяются поверх этого
-        var worldWidth = Math.Max(1, settings.MapWidth);
-        var worldHeight = Math.Max(1, settings.MapHeight);
-        // Именно от фактического буфера: платформа может выдать меньше пикселей, чем просили
-        // (на Android при RenderScaling != 1), и тогда содержимое рисуется «крупнее», чем нужно.
-        var bitmapPixels = MapRenderer.LockedBufferSize();
+        // мир в клетках → пиксели картинки; зум и панорама применяются поверх этого.
+        // Размер берём у фактического буфера: платформа вправе отдать не ровно то, что просили.
+        bitmapPixels = MapRenderer.LockedBufferSize();
         var pixelScale = new Sim.Geometry.Point(
             bitmapPixels.Width / (double)worldWidth,
             bitmapPixels.Height / (double)worldHeight);
@@ -206,34 +241,88 @@ public partial class MainView : UserControl
 
         MapImage.Source = MapRenderer.Bitmap;
 
-        // Бокс картинки в DIP: битмап физических пикселей mapPixels при масштабе экрана dpiScale
-        // занимает ровно mapPixels/dpiScale DIP — при таком боксе карта рисуется 1:1 и резко.
-        // Если RenderScaling соврёт, вписыванием займётся Viewbox (Image.Stretch=Uniform),
-        // а не обрезка: раньше при Stretch=None битмап рисовался в натуральную величину
-        // и обрезался по краю бокса — объекты выглядели в dpiScale раз крупнее, житель
-        // «убегал за карту», и тап мимо нарисованного не попадал.
-        // Бокс = собственный DIP-размер битмапа. Если платформа считает его по DPI, это ровно
-        // место под карту; если игнорирует DPI (тогда натуральный размер «в пикселях»),
-        // бокс будет больше места — и его впишет Viewbox, а не обрежет Image.
-        MapImage.Width = MapRenderer.Bitmap.Size.Width;
-        MapImage.Height = MapRenderer.Bitmap.Size.Height;
+        // Бокс картинки — в DIP и ровно по месту на экране. Картинка же отдаётся в физических
+        // пикселях (место × RenderScaling), у неё DPI 96 (см. Renderer), поэтому Image
+        // честно масштабирует её в бокс: один пиксель картинки = один пиксель экрана.
+        // Раньше картинке выставляли DPI экрана, и платформа рисовала её «пиксель за DIP»:
+        // при RenderScaling 2.63 содержимое выходило в 2.63 раза крупнее области, жители
+        // уходили за край, а тап не попадал. На старте приложения это не проявлялось только
+        // потому, что там в битмап по ошибке уходил масштаб 1 (DPI 96).
+        MapImage.Width = _mapSideDip;
+        MapImage.Height = _mapSideDip;
+
         MapRenderer.Run();
 
-        MapSizeText.Text = $"карта {settings.MapWidth}×{settings.MapHeight} клеток";
+        MapSizeText.Text = $"карта {_settings.MapWidth}×{_settings.MapHeight} клеток";
 
         // Одна строка с числами, по которым видно, совпадает ли нарисованное с местом на экране.
         // Нужна, пока разбираемся с масштабом на разных устройствах.
         _viewInfo = $"буфер {bitmapPixels.Width} px (просили {mapPixels}), "
-            + $"место {place.Width:0}×{place.Height:0} DIP, dpi {_dpiScale:0.##}, "
-            + $"масштаб {MapRenderer.RenderScaleX:0.##} px/клетка, зум {ZoomCalc.Zoom:0.00}";
+            + $"бокс {MapImage.Width:0}×{MapImage.Height:0} DIP, место {_placeSize.Width:0}×{_placeSize.Height:0} DIP, "
+            + $"dpi {_dpiScale:0.##}, масштаб {MapRenderer.RenderScaleX:0.##} px/клетка, зум {ZoomCalc.Zoom:0.00}";
+    }
 
-        RefreshTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
-        RefreshTimer.Tick += (_, _) => RefreshPanels();
-        RefreshTimer.Start();
+    /// <summary>Масштаб экрана (DIP → физические пиксели) с текущего окна.</summary>
+    private double CurrentRenderScaling()
+    {
+        var scaling = TopLevel.GetTopLevel(this)?.RenderScaling ?? 0;
 
-        ResetPointers();
-        UpdateViewHint();
-        RefreshPanels();
+        return scaling > 0 ? scaling : 1;
+    }
+
+    /// <summary>
+    /// Место под карту в DIP и масштаб экрана. Размеры запоминаем: при старте раскладка
+    /// уже посчитана (иначе Bounds нулевой), а пересчитывать их есть смысл только при смене
+    /// масштаба — тогда картинка пересоздаётся с новым числом пикселей.
+    /// </summary>
+    private void MeasureMapPlace()
+    {
+        var place = MapHost.Bounds.Width > 1 && MapHost.Bounds.Height > 1 ? MapHost.Bounds : Bounds;
+
+        _placeSize = new Size(place.Width, place.Height);
+        _mapSideDip = Math.Min(place.Width, place.Height);
+    }
+
+    /// <summary>
+    /// Платформа сообщила новый масштаб (поворот экрана, смена масштаба в системе, или он
+    /// просто стал известен позже первого layout-прохода — так бывает на X11: xrdb читается
+    /// асинхронно). Пересоздаём только картинку, мир продолжает жить.
+    /// </summary>
+    private void OnScalingChanged(object sender, EventArgs e)
+    {
+        var scaling = CurrentRenderScaling();
+
+        if (Math.Abs(scaling - _dpiScale) < 0.01 || WorldHost is null)
+            return;
+
+        _dpiScale = scaling;
+
+        Dispatcher.UIThread.Post(ReattachMapView);
+    }
+
+    /// <summary>Новое место на экране — новый бокс и новое число пикселей у картинки.</summary>
+    private void RescaleMapView()
+    {
+        if (MapRenderer is null || WorldHost is null)
+            return;
+
+        var place = MapHost.Bounds.Width > 1 && MapHost.Bounds.Height > 1 ? MapHost.Bounds : Bounds;
+
+        // На единицы DIP внимания не обращаем: пересоздавать картинку из-за пикселя обидно.
+        if (Math.Abs(Math.Min(place.Width, place.Height) - _mapSideDip) < 2)
+            return;
+
+        ReattachMapView();
+    }
+
+    private void ReattachMapView()
+    {
+        if (WorldHost is null)
+            return;
+
+        MapRenderer?.Stop();
+        MeasureMapPlace();
+        AttachMapView();
     }
 
     /// <summary>Короткая подпись на карте: имя и первая буква фамилии.</summary>
@@ -624,12 +713,16 @@ public partial class MainView : UserControl
 
         try
         {
-            RestartWorld(new WorldSettings(humans, obstacles, side, side), seed);
-
+            // Окно закрываем ДО создания мира: место под карту замеряется в StartSimulation,
+            // а окно нового мира — оверлей поверх всей раскладки. Пусть к моменту замера
+            // на экране уже будет то, что останется после закрытия.
             NewWorldPanel.IsVisible = false;
+
+            RestartWorld(new WorldSettings(humans, obstacles, side, side), seed);
         }
         catch (Exception exception)
         {
+            NewWorldPanel.IsVisible = false;
             ShowError("Создание мира упало", exception);
         }
     }

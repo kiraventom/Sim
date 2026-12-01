@@ -7,7 +7,7 @@ public class MiniMapRenderer : Renderer
     protected override int FPS => 15;
     protected override bool DrawPaths => false;
 
-    public MiniMapRenderer(int width, int height, double dpiScale, ZoomCalculator zoomCalc, PanCalculator panCalc) : base(width, height, dpiScale, zoomCalc, panCalc)
+    public MiniMapRenderer(int width, int height, ZoomCalculator zoomCalc, PanCalculator panCalc) : base(width, height, zoomCalc, panCalc)
     {
     }
 

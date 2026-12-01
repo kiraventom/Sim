@@ -146,6 +146,8 @@ public static class Program
         Check(worldInfo?.Text?.Contains("Течение реки: выкл") == true, "течение реки по умолчанию выключено");
         Check(info?.Text == "тапните по объекту на карте", $"до выбора подсказка про тап: {info?.Text}");
 
+        CheckMapFit(map, view, "мир №1");
+
         // 1. Пауза: карта замирает
         pause.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await Task.Delay(200);
@@ -339,6 +341,8 @@ public static class Program
         Check(Math.Abs(houseW - expectedHouse) <= 2, "дом нарисован в масштабе нового мира");
         Check(Math.Abs(humanW - expectedHuman) <= 2, "житель нарисован в масштабе нового мира");
 
+        CheckMapFit(map, view, "мир №2");
+
         var tapHumanPoint = ToWindow(map, window, WorldCenter(onlyHuman.Rect, view.WorldHostForTests.WorldSize));
         window.MouseDown(tapHumanPoint, MouseButton.Left);
         window.MouseUp(tapHumanPoint, MouseButton.Left);
@@ -362,6 +366,34 @@ public static class Program
         cancelButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await Task.Delay(100);
         Check(!newWorldPanel.IsVisible, "«Отмена» закрывает окно");
+    }
+
+    /// <summary>
+    /// Картинка карты должна быть без DPI-метаданных (Size == PixelSize) и совпадать по размеру
+    /// с местом на экране. Иначе платформа рисует её «пиксель за DIP» в натуральную величину
+    /// и обрезает по боксу: карта выходит в RenderScaling раз крупнее области, жители уходят
+    /// за край, тап не попадает (телефонный баг, разобран 2026-12-01, см. Renderer).
+    /// В headless RenderScaling = 1, поэтому сам сдвиг масштаба здесь не виден — проверяем
+    /// те свойства, из которых он складывался.
+    /// </summary>
+    private static void CheckMapFit(Image map, MainView view, string when)
+    {
+        var bitmap = map?.Source as WriteableBitmap;
+
+        Check(bitmap is not null
+            && Math.Abs(bitmap.Size.Width - bitmap.PixelSize.Width) < 0.01
+            && Math.Abs(bitmap.Size.Height - bitmap.PixelSize.Height) < 0.01,
+            $"{when}: у картинки нет DPI-метаданных (Size {bitmap?.Size} == PixelSize {bitmap?.PixelSize})");
+
+        var host = view.FindControl<Border>("MapHost");
+
+        if (map is null || host is null)
+            return;
+
+        var place = Math.Min(host.Bounds.Width, host.Bounds.Height);
+
+        Check(place > 1 && Math.Abs(map.Width - place) <= 1 && Math.Abs(map.Height - place) <= 1,
+            $"{when}: бокс карты {map.Width:0}×{map.Height:0} равен месту на экране {place:0} DIP");
     }
 
     /// <summary>Центр объекта в долях карты (0..1): то, что ждёт отрисовка.</summary>

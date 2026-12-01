@@ -130,7 +130,7 @@ public partial class MainWindow : Window
         var panCalc = new PanCalculator();
 
         // Map
-        MapRenderer = new MapRenderer(MapWidth, MapHeight, RenderScaling, zoomCalc, panCalc)
+        MapRenderer = new MapRenderer(MapWidth, MapHeight, zoomCalc, panCalc)
         {
             UpdateSnapshot = worldHost.UpdateSnapshot,
             GetSnapshotVersion = () => worldHost.SnapshotVersion,
@@ -142,7 +142,7 @@ public partial class MainWindow : Window
         MapRenderer.Run();
 
         // MiniMap
-        MiniMapRenderer = new MiniMapRenderer(MiniMapWidth, MiniMapHeight, RenderScaling, zoomCalc, panCalc)
+        MiniMapRenderer = new MiniMapRenderer(MiniMapWidth, MiniMapHeight, zoomCalc, panCalc)
         {
             UpdateSnapshot = worldHost.UpdateSnapshot,
             GetSnapshotVersion = () => worldHost.SnapshotVersion,

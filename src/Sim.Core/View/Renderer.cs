@@ -38,9 +38,18 @@ public abstract class Renderer
     public Avalonia.Media.Imaging.WriteableBitmap Bitmap => _bitmap;
     public event Action AfterDraw;
 
-    public Renderer(int width, int height, double dpiScale, ZoomCalculator zoomCalc, PanCalculator panCalc)
+    public Renderer(int width, int height, ZoomCalculator zoomCalc, PanCalculator panCalc)
     {
-        _bitmap = new Avalonia.Media.Imaging.WriteableBitmap(new Avalonia.PixelSize(width, height), new Avalonia.Vector(96 * dpiScale, 96 * dpiScale), PixelFormat.Bgra8888);
+        // DPI картинки — всегда 96, то есть один её пиксель равен одному DIP. Это не
+        // косметика, а условие правильного вывода. Битмап с DPI != 96 платформа рисует
+        // «пиксель за DIP» в натуральную величину и обрезает по боксу контрола, не глядя
+        // на Stretch: при RenderScaling 2.63 картинка 1080 px выводилась в 2.63 раза
+        // крупнее бокса, мир был виден только в левом верхнем углу, а тап не попадал.
+        // Проверено опытом (work/projects/sim/stand, режим --bitmaps) при RenderScaling
+        // 2.625: 525 px с dpi 252 в боксе 200 DIP — крупнее и обрезано, те же 525 px
+        // с dpi 96 — пиксель в пиксель правильно. Сколько пикселей просить — решает
+        // вызывающий код (место на экране × масштаб), а вписывание в место — Image/Viewbox.
+        _bitmap = new Avalonia.Media.Imaging.WriteableBitmap(new Avalonia.PixelSize(width, height), new Avalonia.Vector(96, 96), PixelFormat.Bgra8888);
         Width = width;
         Height = height;
 
@@ -64,9 +73,6 @@ public abstract class Renderer
 
     /// <summary>Сколько пикселей картинки приходится на единицу мира (для диагностики в UI).</summary>
     public double RenderScaleX => RenderScale.X;
-
-    /// <summary>Фактический размер буфера картинки — платформа может дать не то, что просили.</summary>
-    public Avalonia.PixelSize BitmapPixels => _bitmap.PixelSize;
 
     /// <summary>Размер буфера, который реально отдаёт платформа (то, во что идёт отрисовка).</summary>
     public Avalonia.PixelSize LockedBufferSize()
