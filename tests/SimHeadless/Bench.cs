@@ -51,6 +51,11 @@ internal static class Bench
         while (snapshot.Humans.Count == 0 && DateTime.UtcNow < deadline);
 
         worldHost.TogglePause();   // дальше тикаем руками, чтобы замеры не смешивались с фоном
+
+        // поток поиска должен опустеть: PathFinder держит общие буферы, и поиск в нём
+        // одновременно с нашим портит кучу A* (было OutOfMemory в замерах)
+        var planner = host.Services.GetRequiredService<PathPlanner>();
+        planner.WaitIdle(TimeSpan.FromSeconds(10));
         Thread.Sleep(150);
 
         Console.WriteLine($"мир: {settings.HumansCount} жителей, {settings.ObstaclesCount} препятствий, "
@@ -103,6 +108,9 @@ internal static class Bench
         Print("  из них снапшот", snapshotTimes, AllocPerOp(() => entityBuilder.UpdateSnapshot(snapshot), 200));
 
         // --- маршруты --------------------------------------------------------
+        // Тики выше наплодили заявок потоку поиска, а PathFinder держит общие буферы:
+        // поиск в потоке одновременно с нашим портит кучу A* (вплоть до OutOfMemory)
+        planner.WaitIdle(TimeSpan.FromSeconds(30));
         var human = snapshot.Humans.First();
         var random = new Random(12345);
 
