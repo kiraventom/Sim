@@ -12,6 +12,7 @@ using Sim.Model;
 using Sim.Model.Entities;
 using Sim.Model.Generation;
 using Sim.Model.Objects;
+using Sim.Model.Objects.Buildings;
 using Sim.Model.Objects.Obstacles;
 
 namespace Sim.Host;
@@ -235,8 +236,13 @@ internal class WorldHost(
 
     /// <summary>
     /// Порядок важен: сначала ландшафт, по нему — сетка проходимости (нужна, чтобы дома
-    /// и жители не появлялись в глубине озера или в камне), потом дома и жители,
-    /// и в конце сетка пересчитывается уже с домами — они блокируют клетки.
+    /// и жители не появлялись в глубине озера или в камне), потом дома, снова сетка —
+    /// уже с домами, и только после этого жители.
+    ///
+    /// Почему дома и жители разными проходами: сетка знала только про ландшафт, поэтому
+    /// житель мог встать вплотную к дому — в ту самую полосу зазора, которую поиск считает
+    /// непроходимой. Оттуда шагать некуда, и житель стоял у дома до конца мира
+    /// («застревают возле домов», 2026-12-01).
     /// </summary>
     private void PlaceObjects()
     {
@@ -245,9 +251,12 @@ internal class WorldHost(
         terrain.Build();
         map.CanStand = terrain.IsPassable;
 
-        PlaceResidents();
+        var residents = PlaceHouses();
 
         terrain.Build();
+
+        PlaceResidents(residents);
+
         entityBuilder.SelectedObjectId = -1;
 
         logger.LogInformation("Карта {Width}x{Height}, местность: {Landscape}", settings.MapWidth, settings.MapHeight, _landscapeInfo);
@@ -301,10 +310,13 @@ internal class WorldHost(
     /// <summary>Сколько раз пробуем поставить объект, прежде чем сдаться.</summary>
     private const int PLACE_ATTEMPTS = 3;
 
-    private void PlaceResidents()
+    /// <summary>
+    /// Дома вместе с их будущими жителями: дом ставим до пересчёта сетки, жителя — после,
+    /// иначе житель встанет в полосу зазора вокруг своего же дома (см. <see cref="PlaceObjects"/>).
+    /// </summary>
+    private List<(Human Human, House House)> PlaceHouses()
     {
-        var humans = 0;
-        var houses = 0;
+        var residents = new List<(Human, House)>();
 
         for (int i = 0; i < settings.HumansCount; ++i)
         {
@@ -313,9 +325,22 @@ internal class WorldHost(
 
             house.AssignOwner(human);
 
-            if (Place(house))
-                ++houses;
+            if (!Place(house))
+                continue;
 
+            residents.Add((human, house));
+        }
+
+        return residents;
+    }
+
+    private void PlaceResidents(IReadOnlyList<(Human Human, House House)> residents)
+    {
+        var humans = 0;
+        var houses = residents.Count;
+
+        foreach (var (human, _) in residents)
+        {
             if (Place(human))
                 ++humans;
         }

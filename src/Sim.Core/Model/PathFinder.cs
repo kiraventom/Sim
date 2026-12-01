@@ -44,11 +44,19 @@ internal sealed class PathFinder(TerrainGrid terrain)
     private const int SMOOTH_WINDOW = 12;
 
     /// <summary>
-    /// Предел времени на один поиск. Длинный обход по 320×320 стоит десятки миллисекунд,
-    /// а на телефоне — сотни; лучше не найти маршрут за этот тик (житель повторит
-    /// со следующего), чем уронить кадр.
+    /// Предел времени на один поиск по умолчанию. Длинный обход по 320×320 стоит десятки
+    /// миллисекунд, а на телефоне — сотни; лучше не найти маршрут за этот тик (житель
+    /// повторит со следующего), чем уронить кадр.
     /// </summary>
-    public const double SearchBudgetMilliseconds = 20;
+    public const double DefaultSearchBudgetMilliseconds = 20;
+
+    /// <summary>
+    /// Предел времени на один поиск прямо сейчас. Поток планировщика (<see cref="PathPlanner"/>)
+    /// поднимает его: он никого не задерживает, а обрезанный поиск — это выброшенная работа
+    /// и запрос заново, то есть житель, который ждёт маршрут, пока обход через всю карту
+    /// не достроится. Ставится один раз из потока поиска, до первого поиска.
+    /// </summary>
+    public double SearchBudgetMilliseconds { get; set; } = DefaultSearchBudgetMilliseconds;
 
     /// <summary>Как часто проверяем дедлайн, в раскрытых узлах.</summary>
     private const int DEADLINE_CHECK_STEP = 256;
@@ -119,6 +127,12 @@ internal sealed class PathFinder(TerrainGrid terrain)
         if (cells is null)
             return false;
 
+        // оборванный поиск отдаёт частичный маршрут: не до цели, а до того места, где поиск
+        // остановился. Дойти туда — уже продвижение, а оттуда поиск короче иследующий раз
+        // достроится. Путь из одной клетки маршрутом не считается.
+        if (cells.Count < 2)
+            return false;
+
         var points = BuildPoints(from, to, cells, field, options, nominalStep, postDeadline);
 
         if (points.Count < 2)
@@ -170,19 +184,31 @@ internal sealed class PathFinder(TerrainGrid terrain)
         HeapPush(startCell, Heuristic(startCell, goalCell));
 
         var expansions = 0;
+        var best = startCell;
+        var bestEstimate = Heuristic(startCell, goalCell);
 
         while (HeapPop(out var cell, out var priority))
         {
-            // бюджет времени: длинный поиск лучше оборвать, чем ждать его в тике
+            // бюджет времени: длинный поиск обрываем, но не выбрасываем работу целиком —
+            // отдаём маршрут до ближайшей к цели раскрытой клетки (см. ниже). Иначе обход
+            // через всю карту не достраивался НИКОГДА: 20 мс на поиск не хватает, результат
+            // выбрасывался, житель просил заново и стоял без маршрута.
             if (++expansions % DEADLINE_CHECK_STEP == 0 && Stopwatch.GetTimestamp() > deadline)
             {
                 LastSearchAborted = true;
-                return null;
+                return RestorePath(best);
             }
 
             var cost = _cost[cell];
+            var estimate = Heuristic(cell, goalCell);
 
-            if (priority > cost + Heuristic(cell, goalCell) + 1e-9)
+            if (estimate < bestEstimate)
+            {
+                bestEstimate = estimate;
+                best = cell;
+            }
+
+            if (priority > cost + estimate + 1e-9)
                 continue;
 
             if (cell == goalCell)
