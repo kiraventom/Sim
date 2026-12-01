@@ -18,8 +18,18 @@ internal abstract class Movable : SimObject
     /// </summary>
     private const int NO_APPROACH_LIMIT = 120;
 
-    /// <summary>На сколько поворачиваем направление, ища обход, когда прямой шаг не безопасен.</summary>
-    private const double SIDESTEP_ANGLE = 0.6;
+    /// <summary>
+    /// Сколько направлений перебираем вокруг цели, когда прямой шаг не безопасен.
+    ///
+    /// Раньше было три поворота в каждую сторону (±103°), и этого не хватало: у берега озера
+    /// или в узком проходе между домами свободным остаётся узкий сектор, все кандидаты попадали
+    /// в непроходимое — и житель стоял на месте, хотя выйти было куда. Полный круг из 16
+    /// направлений стоит 16 проверок по клеткам и только в тот тик, когда шагать некуда.
+    /// </summary>
+    private const int SIDESTEP_DIRECTIONS = 16;
+
+    /// <summary>Обходим сначала ближние повороты (в обе стороны), потом всё дальше, до «назад».</summary>
+    private static readonly double[] SIDESTEP_SIGNS = [1, -1];
 
     private int PathCooldown;
     private Point? LastTargetPoint;
@@ -41,6 +51,26 @@ internal abstract class Movable : SimObject
 
     /// <summary>Цель последнего планирования — нужна для шага «наугад», когда плана нет.</summary>
     private Point PlanTarget = Point.INVALID;
+
+    /// <summary>
+    /// В какую сторону обходили в прошлый раз (+1/−1, 0 — не обходили). Нужна, чтобы у стены
+    /// житель продолжал обход в ту же сторону: без этого соседняя точка давала первый
+    /// безопасный поворот с другой стороны, и житель шагал вперёд-назад через тик.
+    /// </summary>
+    private int SidestepSide;
+
+    /// <summary>
+    /// Направление прошлого шага. Из безопасных направлений выбираем то, что ближе к нему:
+    /// иначе у препятствия житель разворачивается через тик — соседняя точка даёт первым
+    /// другой поворот, и он качается на месте вместо того, чтобы обойти.
+    /// </summary>
+    private Point LastStep = Point.ZERO;
+
+    /// <summary>Что именно попросили у потока поиска: цель после подмены (в воде — берег).</summary>
+    private Point RequestedTarget = Point.INVALID;
+
+    /// <summary>Зачем просили — задача на тот момент. По этим двум полям и узнаём свой ответ.</summary>
+    private Point RequestedGoal = Point.INVALID;
 
     /// <summary>
     /// Шаг без плана: житель не стоит, а идёт к цели, обходя вбок то, во что входить нельзя.
@@ -67,15 +97,41 @@ internal abstract class Movable : SimObject
 
         UpdateProfile(pos);
 
-        if (Path is null)
-            return FallbackStep;
+        var offset = Path is null ? FallbackStep : StepAlongPath(pos);
 
+        // запоминаем направление последнего шага: около препятствия оно и держит жителя
+        // от «шаг вперёд — шаг назад» через тик
+        if (!offset.IsZero())
+            LastStep = offset;
+
+        return offset;
+    }
+
+    /// <summary>Шаг по текущему маршруту, с обходом, если отрезок плана больше не годится.</summary>
+    private Point StepAlongPath(Point pos)
+    {
         var target = Path.TargetPoint;
 
         if (WentNowhere(pos, target))
             return Point.ZERO;
 
-        return MovementPlanner.Step(Terrain, pos, target, Speed);
+        var step = MovementPlanner.Step(Terrain, pos, target, Speed);
+
+        if (CanWalk(pos, pos + step))
+        {
+            SidestepSide = 0;
+            return step;
+        }
+
+        // Шаг по плану ведёт в непроходимое. Так бывает, когда житель сошёл с линии плана
+        // (обход, шаг вбок) — и следующий отрезок от его НЫНЕШНЕЙ точки уже не годится.
+        // Маршрут считался от прежней точки, поэтому просим новый от текущей, а этот тик
+        // идём вбок: держаться за старый план — значит дёргаться у стены через тик.
+        //
+        // Отдельно про то, почему нельзя просто шагнуть: войдя в непроходимую клетку,
+        // житель остаётся там навсегда — вокруг всё непроходимо, шагать некуда.
+        Profile = PathProfile.None;
+        return SafeStep(pos, target);
     }
 
     /// <summary>
@@ -110,15 +166,24 @@ internal abstract class Movable : SimObject
 
         // готовый маршрут от потока поиска забираем до всего остального: пока он ехал,
         // житель шёл прямым/боковым шагом, и это могло уже привести его к цели
-        if (Planner.TryTake(Id, out var planned))
+        if (Planner.TryTake(Id, out var planned) && IsAnswerTo(planned))
         {
-            if (planned.IsReady && IsSameGoal(planned.Path.End, PlanTarget))
+            if (planned.Profile.IsReady)
             {
-                Profile = planned;
+                Profile = planned.Profile;
                 return;
             }
 
-            if (planned.Kind == PathProfileKind.Failed)
+            if (planned.Profile.Kind == PathProfileKind.Pending)
+            {
+                // не успели в бюджет поиска — этот тик идём вбок, а маршрут попросим
+                // снова после паузы: просить каждый тик бессмысленно
+                PathCooldown = FAILED_PATH_COOLDOWN;
+                FallbackStep = SafeStep(pos, PlanTarget);
+                return;
+            }
+
+            if (planned.Profile.Kind == PathProfileKind.Failed)
             {
                 // маршрута нет совсем — задача недостижима, её надо бросить,
                 // иначе житель будет просить её бесконечно
@@ -128,7 +193,7 @@ internal abstract class Movable : SimObject
                 return;
             }
 
-            // план пришёл под старую цель (житель успел сменить задачу) — просто выкидываем
+            // других вариантов ответа без маршрута нет: остальное — только с путём
         }
 
         if (PathCooldown > 0)
@@ -157,24 +222,35 @@ internal abstract class Movable : SimObject
         // маршрут ищем в отдельном потоке: A* на телефоне стоит десятки миллисекунд
         // и в тик не влезает. Пока считают — идём к цели напрямую, обходя вбок то,
         // во что входить нельзя (стоять нельзя, это и выглядело как «залипание»)
+        RequestedTarget = planningTarget;
+        RequestedGoal = target;
         Planner.TryRequest(Id, pos, planningTarget, Speed);
         FallbackStep = SafeStep(pos, target);
     }
 
     /// <summary>
-    /// Тот ли это маршрут, который житель просил. Пока поиск шёл, задача могла смениться
-    /// (например, житель вошёл в дом), и чужой маршрут ведёт в старую точку.
+    /// Ответ на текущий запрос, а не на прошлый: пока маршрут считался, задача могла смениться
+    /// (например, житель вошёл в дом), и старый маршрут ведёт в старую точку.
+    ///
+    /// Сравниваем не конец маршрута с целью, а то, что просили. Цель может быть недостижима
+    /// буквально — центр дома: маршрут тогда честно кончается у ближайшей проходимой клетки,
+    /// в 20–30 клетках от цели. По геометрии такой ответ навсегда считался «чужим»: житель
+    /// шёл домой, выбрасывал каждый готовый маршрут, просил заново и стоял у дома. Ответ на
+    /// свой запрос узнаётся точно: поток поиска возвращает цель, которую ему передали.
     /// </summary>
-    private static bool IsSameGoal(Point routeEnd, Point planTarget) =>
-        !planTarget.IsInvalid() && CMP.Equals(routeEnd, planTarget, 0.02);
+    private bool IsAnswerTo(PathPlanner.Result result) =>
+        !PlanTarget.IsInvalid()
+        && CMP.Equals(result.Requested, RequestedTarget)
+        && CMP.Equals(PlanTarget, RequestedGoal);
 
     /// <summary>
-    /// Куда планировать. Если житель в воде — сначала на берег: до него близко, такой поиск
-    /// всегда укладывается в бюджет, и житель не остаётся в течении без плана.
+    /// Куда планировать. Если житель в воде — сначала на берег, а если он вообще оказался
+    /// в непроходимой клетке — на ближайшую проходимую: до неё близко, такой поиск всегда
+    /// укладывается в бюджет, и житель не остаётся без плана там, где шагать некуда.
     /// </summary>
     private Point GetPlanningTarget(Point pos, Point target)
     {
-        if (Terrain.DriftAt(pos).IsZero())
+        if (Terrain.IsPassable(pos) && Terrain.DriftAt(pos).IsZero())
             return target;
 
         var shore = Terrain.NearestDryPoint(pos);
@@ -197,24 +273,80 @@ internal abstract class Movable : SimObject
         if (length <= 0)
             return Point.ZERO;
 
-        if (IsSafe(pos + offset))
+        if (CanStep(pos, pos + offset))
             return offset;
 
         var angle = Math.Atan2(offset.Y, offset.X);
+        var turn = 2 * Math.PI / SIDESTEP_DIRECTIONS;
 
-        foreach (var delta in new[] { SIDESTEP_ANGLE, -SIDESTEP_ANGLE, SIDESTEP_ANGLE * 2, -SIDESTEP_ANGLE * 2, SIDESTEP_ANGLE * 3, -SIDESTEP_ANGLE * 3 })
+        var best = Point.ZERO;
+        var bestScore = double.NegativeInfinity;
+        var bestSide = 0;
+
+        // Ближние повороты важнее дальних (отсюда штраф за номер шага), но из безопасных
+        // направлений главное — продолжать прошлое движение, а не противоположное ему
+        for (int step = 1; step <= SIDESTEP_DIRECTIONS / 2; ++step)
         {
-            var candidate = new Point(Math.Cos(angle + delta), Math.Sin(angle + delta)) * length;
+            for (int index = 0; index < SIDESTEP_SIGNS.Length; ++index)
+            {
+                var sign = SignFor(index);
+                var candidate = new Point(Math.Cos(angle + sign * step * turn), Math.Sin(angle + sign * step * turn)) * length;
 
-            if (IsSafe(pos + candidate))
-                return candidate;
+                if (!CanStep(pos, pos + candidate))
+                    continue;
+
+                var momentum = candidate.X * LastStep.X + candidate.Y * LastStep.Y;
+                var score = momentum / length - step * 1e-6;
+
+                if (score <= bestScore)
+                    continue;
+
+                bestScore = score;
+                best = candidate;
+                bestSide = sign < 0 ? -1 : 1;
+            }
         }
 
-        return Point.ZERO;
+        if (best.IsZero())
+            return Point.ZERO;
+
+        SidestepSide = bestSide;
+        return best;
     }
 
-    /// <summary>Безопасно ли встать в точку: проходимо и не в воду.</summary>
-    private bool IsSafe(Point point) => Terrain.IsPassable(point) && Terrain.DriftAt(point).IsZero();
+    /// <summary>Порядок поворотов: сначала та сторона, в которую обходили в прошлый раз.</summary>
+    private double SignFor(int index)
+    {
+        var persist = SidestepSide < 0 ? -1 : 1;
+        var first = index == 0;
+
+        if (SidestepSide == 0)
+            return SIDESTEP_SIGNS[index];
+
+        return first ? persist : -persist;
+    }
+
+    /// <summary>
+    /// Можно ли закончить шаг в этой точке: там проходимо.
+    ///
+    /// Проверяем именно конец шага. Середину проверять нельзя: житель не стоит в центре
+    /// клетки, и середина короткого шага легко попадает в соседнюю непроходимую клетку,
+    /// хотя оба конца — на проходимом. Из-за такой проверки шаг по маршруту «не проходил»,
+    /// житель выбрасывал свежий маршрут и дёргался вбок через тик на месте.
+    ///
+    /// Если житель уже стоит в непроходимом (занесло течением, прижало к краю карты),
+    /// выходить разрешено в любую сторону — иначе он остался бы там навсегда. За то, чтобы
+    /// он шёл к проходимому, отвечает цель планирования (NearestDryPoint).
+    /// </summary>
+    private bool CanWalk(Point from, Point to) =>
+        !Terrain.IsPassable(from) || Terrain.IsPassable(to);
+
+    /// <summary>
+    /// Шаг без плана — ещё и не в воду: без плана снос течением тащит не туда, а «шагом
+    /// вбок» житель должен выходить на сушу, а не заходить глубже. Шаг по маршруту воду
+    /// не запрещает: там режим со сносом уже учтён при построении маршрута.
+    /// </summary>
+    private bool CanStep(Point from, Point to) => CanWalk(from, to) && Terrain.DriftAt(to).IsZero();
 
     /// <summary>
     /// Проверка «стоим на месте»: если к текущему узлу не приближаемся (снос смывает,

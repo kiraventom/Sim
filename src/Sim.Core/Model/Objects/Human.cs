@@ -16,6 +16,12 @@ internal abstract class HumanTask(World world, Map map)
     public abstract string Title { get; }
 
     public abstract Point GetTargetPoint(Human human);
+
+    /// <summary>
+    /// Задача выполнена. По умолчанию — житель дошёл до её точки. Отдых дома — исключение:
+    /// его точка совпадает с текущей, а задача кончается по времени.
+    /// </summary>
+    public virtual bool IsDone(Human human) => CMP.Equals(Map[human.Id].Pos, GetTargetPoint(human));
 }
 
 internal class WanderTask(World world, Map map) : HumanTask(world, map)
@@ -73,6 +79,40 @@ internal class EnterHouseTask(World world, Map map) : HumanTask(world, map)
     }
 }
 
+/// <summary>
+/// Отдых дома: житель уже вошёл, теперь стоит внутри.
+///
+/// Раньше этого шага не было, и «дома» жило ноль тиков: <see cref="EnterHouseTask"/>
+/// заходил в дом и возвращал текущую точку, план тут же переходил к прогулке, а
+/// <see cref="WanderTask"/> в том же вызове делал Leave — житель только отмечался
+/// у порога и сразу уходил. Теперь он после входа действительно отдыхает.
+///
+/// Пока житель отдыхает, его прямоугольник остаётся у стены (внутрь дома он не влезает —
+/// дом непроходим), а на карте его не видно: <c>EntityBuilder</c> рисует только тех,
+/// кто снаружи.
+/// </summary>
+internal class RestHomeTask(World world, Map map) : HumanTask(world, map)
+{
+    /// <summary>Сколько тиков житель отдыхает дома.</summary>
+    private const int REST_TICKS = 10 * Sim.Model.World.TICKS_PER_SECOND;
+
+    private int _rested;
+
+    public override string Title => "дома";
+
+    public override Point GetTargetPoint(Human human) => Map[human.Id].Pos;
+
+    public override bool IsDone(Human human)
+    {
+        // оказался снаружи (например, дому некуда было его пустить) — заводим обратно,
+        // а не стоим у стены весь отдых
+        if (human.IsOutside)
+            human.Enter(human.House);
+
+        return ++_rested > REST_TICKS;
+    }
+}
+
 internal class PlanFactory(Map map, World world)
 {
     public Plan Build() => new Plan(world, map);
@@ -113,12 +153,12 @@ internal class Plan
 
     public HumanTask GetTask(Human human)
     {
-        var task = _tasks.Peek();
-        var humanPos = Map[human.Id].Pos;
-        var targetPos = task.GetTargetPoint(human);
-        if (CMP.Equals(humanPos, targetPos))
+        // выполняемые задачи выкидываем пачкой: пока житель стоял дома, могли кончиться
+        // сразу две (отдых и прогулка), и одной проверки на вызов не хватало
+        while (_tasks.Count > 0 && _tasks.Peek().IsDone(human))
         {
             _tasks.Dequeue();
+
             if (_tasks.Count == 0)
                 RefillTasks();
         }
@@ -131,6 +171,7 @@ internal class Plan
         /* for (int i = 0; i < 3; ++i) */
             _tasks.Enqueue(new WanderTask(World, Map));
             _tasks.Enqueue(new EnterHouseTask(World, Map));
+            _tasks.Enqueue(new RestHomeTask(World, Map));
     }
 }
 

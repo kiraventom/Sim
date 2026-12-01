@@ -59,10 +59,10 @@ public static class Program
     {
         Console.OutputEncoding = Encoding.UTF8;
 
-        var seed = args.FirstOrDefault(a => a.StartsWith("--seed="));
+        var seed = SeedValue(args);
 
-        if (seed is not null && int.TryParse(seed["--seed=".Length..], out var seedValue))
-            Sim.Utils.RND.SetSeed(seedValue);
+        if (seed != 0)
+            Sim.Utils.RND.SetSeed(seed);
 
         if (args.Contains("--probe"))
             return RunProbe();
@@ -72,6 +72,11 @@ public static class Program
 
         if (args.Contains("--live"))
             return Bench.RunLive(args.Contains("--big"));
+
+        if (args.Contains("--stuck"))
+            return Stuck.Run(
+                SeedValue(args), IntOption(args, "--humans", 20),
+                IntOption(args, "--obstacles", 160), IntOption(args, "--seconds", 30));
 
         var outPath = args.FirstOrDefault(a => !a.StartsWith("--")) ?? "/tmp/sim-ui.png";
 
@@ -112,6 +117,22 @@ public static class Program
         Dispatcher.UIThread.MainLoop(cts.Token);
 
         return Report();
+    }
+
+    /// <summary>Сид из <c>--seed=N</c>; 0 — сид не задан (мир случайный).</summary>
+    private static int SeedValue(string[] args)
+    {
+        var seed = args.FirstOrDefault(a => a.StartsWith("--seed="));
+
+        return seed is not null && int.TryParse(seed["--seed=".Length..], out var value) ? value : 0;
+    }
+
+    /// <summary>Числовой аргумент вида <c>--name=N</c>; иначе — значение по умолчанию.</summary>
+    private static int IntOption(string[] args, string name, int fallback)
+    {
+        var option = args.FirstOrDefault(a => a.StartsWith(name + "="));
+
+        return option is not null && int.TryParse(option[(name.Length + 1)..], out var value) ? value : fallback;
     }
 
     private static async Task RunScenario(MainView view, Window window, string outPath)
@@ -443,9 +464,12 @@ public static class Program
         while (snapshot.Humans.Count == 0 && DateTime.UtcNow < deadline);
 
         // PathFinder держит общие буферы поиска и не потокобезопасен: в приложении его
-        // зовёт только поток мира. Поэтому на время проверок мир ставим на паузу.
+        // зовёт только поток поиска (PathPlanner). Поэтому мир ставим на паузу, а поток
+        // поиска — дожидаемся, что он опустел: иначе наши прямые поиски испортят его кучу.
         worldHost.TogglePause();
+        host.Services.GetRequiredService<PathPlanner>().WaitIdle(TimeSpan.FromSeconds(10));
         Thread.Sleep(100);
+
 
         Results.Add("мир: " + OneLine(worldHost.GetWorldInfo()));
         Console.WriteLine($"DEBUG snapshot: obstacles={snapshot.Obstacles.Count}, humans={snapshot.Humans.Count}, buildings={snapshot.Buildings.Count}, kinds={string.Join(",", snapshot.Obstacles.Select(o => o.Kind).Distinct())}");
@@ -608,7 +632,11 @@ public static class Program
 
             Results.Add($"плавность: самый долгий простой {longestStall} сэмплов, рывков {jerks}/{pairs}");
 
-            Check(longestStall <= 7, "житель не замирает дольше ~350 мс");
+            // Порог — не «сколько тиков терпим», а «сколько ждём маршрут»: с тех пор как
+            // A* уехал в свой поток, житель без маршрута идёт вбок/прямым шагом, но у
+            // препятствия встаёт и ждёт ответа до нескольких сот миллисекунд. Полторы
+            // секунды — это уже не ожидание, а застревание (замер в `--stuck`).
+            Check(longestStall <= 15, $"житель не замирает дольше ~750 мс (было {longestStall} сэмплов)");
             Check(jerks <= Math.Max(1, pairs / 10), "скорость не скачет втрое на ровной местности");
         }
 
@@ -640,6 +668,10 @@ public static class Program
         // кто вообще получал маршрут из потока поиска за это время
         var withPath = new HashSet<int>();
 
+        // отдых дома — не залипание: житель внутри и стоять должен. Поэтому из проверки
+        // выкидываем всех, кого за окно хоть раз видели в доме
+        var rested = new HashSet<int>();
+
         var started = DateTime.UtcNow;
 
         while (DateTime.UtcNow - started < TimeSpan.FromSeconds(4))
@@ -656,6 +688,12 @@ public static class Program
 
             foreach (var part in snapshot.PathParts)
                 withPath.Add(part.ObjectId);
+
+            foreach (var human in snapshot.Humans)
+            {
+                if (world.Objects.GetValueOrDefault(human.ObjectId) is Human { IsOutside: false })
+                    rested.Add(human.ObjectId);
+            }
         }
 
         var moved = 0;
@@ -663,8 +701,8 @@ public static class Program
 
         foreach (var (id, from) in first)
         {
-            // в доме житель и должен стоять
-            if (world.Objects.GetValueOrDefault(id) is Human { IsOutside: false })
+            // отдыхал дома в этом окне — про стояние по нему ничего не сказать
+            if (rested.Contains(id))
                 continue;
 
             ++considered;
@@ -720,6 +758,15 @@ public static class Program
             var now = DateTime.UtcNow;
             var point = Center(entity, snapshot);
             var seconds = (now - lastTime).TotalSeconds;
+
+            // в доме житель стоит по делу: из ряда скорости такие сэмплы выбрасываем,
+            // иначе «замер на 350 мс» ловит отдых дома
+            if (world.Objects.GetValueOrDefault(id) is Human { IsOutside: false })
+            {
+                previous = null;
+                lastTime = now;
+                continue;
+            }
 
             if (previous is not null && seconds > 0)
             {
@@ -896,6 +943,12 @@ public static class Program
 
         const double Speed = 0.0025;
 
+        // Здесь проверяется ГЕОМЕТРИЯ перехода, а не скорость машины: поиск должен
+        // достраиваться до цели, иначе на медленном железе приходит частичный маршрут
+        // (он теперь не выбрасывается) и мерить «поперёк течения» не на чем.
+        var searchBudget = finder.SearchBudgetMilliseconds;
+        finder.SearchBudgetMilliseconds = 5000;
+
         map.TryMove(humanId, start - map[humanId].Pos);
 
         var originalPosition = start;
@@ -947,6 +1000,8 @@ public static class Program
             position = result.End;
             reached = result.Reached;
         }
+
+        finder.SearchBudgetMilliseconds = searchBudget;
 
         Check(reached, $"житель перешёл реку по планам ({plans} планов, {totalSteps} шагов, финиш {position})");
         Check(maxUpstream < 0.02, $"план не тянет вверх по течению (максимум {maxUpstream:0.000} карты)");
