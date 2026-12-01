@@ -71,9 +71,6 @@ public abstract class Renderer
 
     public void SetRenderScale(Point renderScale) => RenderScale = renderScale;
 
-    /// <summary>Сколько пикселей картинки приходится на единицу мира (для диагностики в UI).</summary>
-    public double RenderScaleX => RenderScale.X;
-
     /// <summary>Размер буфера, который реально отдаёт платформа (то, во что идёт отрисовка).</summary>
     public Avalonia.PixelSize LockedBufferSize()
     {

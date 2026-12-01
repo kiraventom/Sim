@@ -141,7 +141,7 @@ public static class Program
         Check(mapSize?.Text == "карта 1000×1000 клеток", $"над картой размер: {mapSize?.Text}");
         Check(worldInfo?.Text?.Contains("Карта: 1000×1000") == true, "в панели мира есть размер карты");
         Check(worldInfo?.Text?.Contains("озёр 1") == true, $"в панели мира состав ландшафта: {OneLine(worldInfo?.Text)}");
-        Check(worldInfo?.Text?.Contains("Жителей: 20 (запрошено 20)") == true,
+        Check(worldInfo?.Text?.Contains("Жителей: 20") == true,
             $"в панели мира число жителей: {OneLine(worldInfo?.Text)}");
         Check(worldInfo?.Text?.Contains("Течение реки: выкл") == true, "течение реки по умолчанию выключено");
         Check(info?.Text == "тапните по объекту на карте", $"до выбора подсказка про тап: {info?.Text}");
@@ -298,7 +298,7 @@ public static class Program
         Results.Add($"мир с препятствиями: {OneLine(worldInfo?.Text)}");
         Check(snapshot.Obstacles.Count > 0, $"в мире есть препятствия: {snapshot.Obstacles.Count}");
         Check(snapshot.Humans.Count == 20, $"в мире с препятствиями 20 жителей: {snapshot.Humans.Count}");
-        Check(worldInfo?.Text?.Contains("Жителей: 20 (запрошено 20)") == true, "панель мира показывает 20 жителей");
+        Check(worldInfo?.Text?.Contains("Жителей: 20") == true, "панель мира показывает 20 жителей");
 
         // 7в. Мир как в жалобе: 200x200, один житель, без препятствий. Проверяем не только
         // «житель есть», но и что он нарисован в масштабе ЭТОГО мира (дом 0.03 карты,

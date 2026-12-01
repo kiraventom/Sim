@@ -62,12 +62,8 @@ public partial class MainView : UserControl
 
     private double _dpiScale = 1.0;
 
-    /// <summary>Место под карту на экране (DIP) и его меньшая сторона — та, что задаёт бокс.</summary>
-    private Size _placeSize;
+    /// <summary>Меньшая сторона места под карту в DIP — она задаёт бокс картинки.</summary>
     private double _mapSideDip;
-
-    /// <summary>Размеры картинки и места под неё — для диагностики масштаба в панели мира.</summary>
-    private string _viewInfo = "—";
 
     private bool _started;
     private bool _paused;
@@ -254,12 +250,6 @@ public partial class MainView : UserControl
         MapRenderer.Run();
 
         MapSizeText.Text = $"карта {_settings.MapWidth}×{_settings.MapHeight} клеток";
-
-        // Одна строка с числами, по которым видно, совпадает ли нарисованное с местом на экране.
-        // Нужна, пока разбираемся с масштабом на разных устройствах.
-        _viewInfo = $"буфер {bitmapPixels.Width} px (просили {mapPixels}), "
-            + $"бокс {MapImage.Width:0}×{MapImage.Height:0} DIP, место {_placeSize.Width:0}×{_placeSize.Height:0} DIP, "
-            + $"dpi {_dpiScale:0.##}, масштаб {MapRenderer.RenderScaleX:0.##} px/клетка, зум {ZoomCalc.Zoom:0.00}";
     }
 
     /// <summary>Масштаб экрана (DIP → физические пиксели) с текущего окна.</summary>
@@ -279,7 +269,6 @@ public partial class MainView : UserControl
     {
         var place = MapHost.Bounds.Width > 1 && MapHost.Bounds.Height > 1 ? MapHost.Bounds : Bounds;
 
-        _placeSize = new Size(place.Width, place.Height);
         _mapSideDip = Math.Min(place.Width, place.Height);
     }
 
@@ -341,12 +330,7 @@ public partial class MainView : UserControl
             foreach (var human in _snapshot.Humans)
                 _names[human.ObjectId] = human.Name;
 
-            var info = WorldHost.GetWorldInfo().TrimEnd('\n');
-            var houseCells = _snapshot.Buildings.Count > 0 ? _snapshot.Buildings[0].Rect.Width : 0;
-            var box = MapImage.Bounds;
-
-            WorldInfoText.Text = $"{info}\nОтрисовка: {_viewInfo}, дом {houseCells} клеток"
-                + $", картинка {box.Width:0}×{box.Height:0} DIP ({MapImage.Stretch})";
+            WorldInfoText.Text = WorldHost.GetWorldInfo();
             UpdateSelectedInfo();
         }
         catch (Exception e)

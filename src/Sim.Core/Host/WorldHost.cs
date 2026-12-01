@@ -106,7 +106,7 @@ internal class WorldHost(
             Пауза: {_isPaused}
             Скорость: {(1.0 / SpeedMod):0.##}x ({Interval} мс на тик, {World.TICKS_PER_SECOND} тиков/с)
             Карта: {settings.MapWidth}×{settings.MapHeight} клеток
-            Жителей: {world.Objects.Values.OfType<Human>().Count()} (запрошено {settings.HumansCount})
+            Жителей: {world.Objects.Values.OfType<Human>().Count()}
             Течение реки: {(settings.RiverCurrent ? "вкл" : "выкл")}
             Препятствий: {_landscapeInfo}
             """;
