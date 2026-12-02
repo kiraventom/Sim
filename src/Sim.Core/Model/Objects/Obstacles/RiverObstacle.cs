@@ -11,13 +11,16 @@ namespace Sim.Model.Objects.Obstacles;
 /// тогда работает как обычное замедление ×0.5, а планирование маршрутов не уходит
 /// в «drift-aware» режим.
 /// </summary>
-internal sealed class RiverObstacle(int id, IReadOnlyList<Rect> parts, Point flowTarget, bool hasCurrent) : Obstacle(id, parts)
+internal sealed class RiverObstacle(int id, IReadOnlyList<Rect> parts, Point flowTarget, WorldSettings settings) : Obstacle(id, parts)
 {
     /// <summary>Куда течёт вода: центр озера, в которое река впадает.</summary>
     public Point FlowTarget { get; } = flowTarget;
 
     /// <summary>Включён ли снос течением у этой реки.</summary>
-    public bool HasCurrent { get; } = hasCurrent;
+    public bool HasCurrent { get; } = settings.RiverCurrent;
+
+    /// <summary>Снос за тик — в клетках, чтобы он был сравним с шагом жителя на любой карте.</summary>
+    private double DriftPerTick { get; } = settings.Cells(TerrainRules.RiverDriftCellsPerTick);
 
     public override ObstacleKind Kind => ObstacleKind.River;
 
@@ -35,6 +38,6 @@ internal sealed class RiverObstacle(int id, IReadOnlyList<Rect> parts, Point flo
         if (toTarget.IsZero())
             return Point.ZERO;
 
-        return toTarget.Normalize() * TerrainRules.RiverDriftPerTick;
+        return toTarget.Normalize() * DriftPerTick;
     }
 }

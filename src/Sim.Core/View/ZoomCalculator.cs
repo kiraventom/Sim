@@ -16,7 +16,13 @@ public class ZoomCalculator
     private const float FACTOR = 1.2f;
 
     public const float MIN_ZOOM = 1.0f;
-    public const float MAX_ZOOM = 16.0f;
+
+    /// <summary>
+    /// Предел приближения. Поднят с 16 до 40, когда мир стал настоящего размера: на карте
+    /// 15000×15000 житель в 5 клеток при общем виде — доли пикселя, и рассмотреть район
+    /// можно только зумом (на ×40 в экран помещается ≈ 375 клеток).
+    /// </summary>
+    public const float MAX_ZOOM = 40.0f;
 
     public float Zoom { get; private set; } = 1.0f;
 

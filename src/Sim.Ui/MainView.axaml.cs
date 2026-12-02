@@ -29,16 +29,36 @@ namespace SimUi;
 /// </summary>
 public partial class MainView : UserControl
 {
-    /// <summary>Сколько препятствий ставим, когда в диалоге они включены.</summary>
+    /// <summary>
+    /// Сколько препятствий на эталонной карте 1000×1000. На другой размер пересчитывается
+    /// по площади (<see cref="WorldSettings.ObstaclesBudget"/>): на 500×500 их вчетверо меньше,
+    /// на 15000×15000 — в 225 раз больше.
+    /// </summary>
     public const int DefaultObstacles = 160;
 
-    /// <summary>Размеры карты в клетках — то, что можно выбрать в окне нового мира.</summary>
-    private static readonly int[] MapSides = [200, 500, 1000, 2000];
+    /// <summary>
+    /// Размеры карты в клетках — то, что можно выбрать в окне нового мира. Размер — это
+    /// настоящий размер мира: дом в 30 клеток на 500×500 занимает вдвое большую долю карты,
+    /// чем на 1000×1000, а на 15000×15000 — в 15 раз меньшую.
+    /// </summary>
+    private static readonly int[] MapSides = [500, 1000, 2000, 5000, 10000, 15000];
 
-    private static readonly string[] MapSizeNames = ["200 × 200", "500 × 500", "1000 × 1000", "2000 × 2000"];
+    private static readonly string[] MapSizeNames =
+        ["500 × 500", "1000 × 1000", "2000 × 2000", "5000 × 5000", "10 000 × 10 000", "15 000 × 15 000"];
 
     /// <summary>Какой размер выбран по умолчанию (1000 × 1000).</summary>
-    private const int DefaultSizeIndex = 2;
+    private const int DefaultSizeIndex = 1;
+
+    /// <summary>
+    /// «Обычный» мир: готовый, без настроек — 1000×1000, 20 жителей, ландшафт есть,
+    /// домов нет. С него приложение и стартует.
+    /// </summary>
+    public static WorldSettings NormalSettings => new(
+        HumansCount: 20,
+        ObstaclesCount: DefaultObstacles,
+        MapWidth: 1000,
+        MapHeight: 1000,
+        Houses: false);
 
     /// <summary>Радиус попадания пальцем: на телефоне объект сам по себе мельче подушечки.</summary>
     private const double TapToleranceDip = 18;
@@ -46,7 +66,10 @@ public partial class MainView : UserControl
     /// <summary>Сколько пикселей сдвига считаем драгом, а не тапом.</summary>
     private const double DragThresholdPixels = 10;
 
-    private WorldSettings _settings = new(HumansCount: 20, ObstaclesCount: DefaultObstacles, MapWidth: 1000, MapHeight: 1000);
+    private WorldSettings _settings = NormalSettings;
+
+    /// <summary>Что выбрано в окне нового мира: false — «обычный», true — «настраиваемый».</summary>
+    private bool _customWorld;
 
     private ZoomCalculator ZoomCalc;
     private PanCalculator PanCalc;
@@ -660,13 +683,70 @@ public partial class MainView : UserControl
         ObstaclesBox.IsChecked = _settings.ObstaclesCount > 0;
         SeedBox.Text = string.Empty;
 
+        NormalWorldRadio.IsChecked = !_customWorld;
+        CustomWorldRadio.IsChecked = _customWorld;
+        UpdateWorldMode();
+
         NewWorldErrorText.IsVisible = false;
         NewWorldPanel.IsVisible = true;
     }
 
     private void OnNewWorldCancel(object sender, RoutedEventArgs e) => NewWorldPanel.IsVisible = false;
 
+    /// <summary>Переключение «обычный / настраиваемый»: у обычного настраивать нечего.</summary>
+    private void OnWorldModeChanged(object sender, RoutedEventArgs e) => UpdateWorldMode();
+
+    private void UpdateWorldMode()
+    {
+        // Checked срабатывает ещё внутри InitializeComponent, когда поля окна
+        // (они объявлены ниже радиокнопки) ещё не созданы
+        if (CustomWorldRadio is null || CustomWorldSettings is null || NormalWorldHint is null)
+            return;
+
+        var custom = CustomWorldRadio.IsChecked == true;
+
+        CustomWorldSettings.IsVisible = custom;
+        NormalWorldHint.IsVisible = !custom;
+    }
+
     private void OnNewWorldCreate(object sender, RoutedEventArgs e)
+    {
+        var custom = CustomWorldRadio.IsChecked == true;
+
+        WorldSettings settings;
+        int? seed = null;
+
+        try
+        {
+            settings = custom ? ReadCustomSettings(out seed) : NormalSettings;
+        }
+        catch (Exception exception)
+        {
+            ShowNewWorldError(exception.Message);
+            return;
+        }
+
+        try
+        {
+            // Окно закрываем ДО создания мира: место под карту замеряется в StartSimulation,
+            // а окно нового мира — оверлей поверх всей раскладки. Пусть к моменту замера
+            // на экране уже будет то, что останется после закрытия.
+            NewWorldPanel.IsVisible = false;
+            _customWorld = custom;
+
+            RestartWorld(settings, seed);
+        }
+        catch (Exception exception)
+        {
+            NewWorldPanel.IsVisible = false;
+            ShowError("Создание мира упало", exception);
+        }
+    }
+
+    /// <summary>
+    /// Настройки из полей окна. Исключение — сообщение, которое можно показать в окне.
+    /// </summary>
+    private WorldSettings ReadCustomSettings(out int? seed)
     {
         int side;
         int humans;
@@ -681,38 +761,20 @@ public partial class MainView : UserControl
         }
         catch (Exception exception)
         {
-            ShowNewWorldError($"Не разобрал настройки: {exception.Message}");
-            return;
+            throw new InvalidOperationException($"Не разобрал настройки: {exception.Message}", exception);
         }
 
         // сид: пусто — случайный. Без явного сида новый мир каждый раз другой.
-        int? seed = null;
+        seed = null;
 
-        if (!string.IsNullOrWhiteSpace(SeedBox.Text))
-        {
-            if (!int.TryParse(SeedBox.Text.Trim(), out var parsedSeed))
-            {
-                ShowNewWorldError("Сид должен быть целым числом (или пустым — тогда случайный).");
-                return;
-            }
+        if (string.IsNullOrWhiteSpace(SeedBox.Text))
+            return new WorldSettings(humans, obstacles, side, side);
 
-            seed = parsedSeed;
-        }
+        if (!int.TryParse(SeedBox.Text.Trim(), out var parsedSeed))
+            throw new InvalidOperationException("Сид должен быть целым числом (или пустым — тогда случайный).");
 
-        try
-        {
-            // Окно закрываем ДО создания мира: место под карту замеряется в StartSimulation,
-            // а окно нового мира — оверлей поверх всей раскладки. Пусть к моменту замера
-            // на экране уже будет то, что останется после закрытия.
-            NewWorldPanel.IsVisible = false;
-
-            RestartWorld(new WorldSettings(humans, obstacles, side, side), seed);
-        }
-        catch (Exception exception)
-        {
-            NewWorldPanel.IsVisible = false;
-            ShowError("Создание мира упало", exception);
-        }
+        seed = parsedSeed;
+        return new WorldSettings(humans, obstacles, side, side);
     }
 
     private void ShowNewWorldError(string message)
