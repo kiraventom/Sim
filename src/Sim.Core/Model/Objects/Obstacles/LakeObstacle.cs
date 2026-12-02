@@ -10,7 +10,7 @@ namespace Sim.Model.Objects.Obstacles;
 /// Где именно мелко, решает <see cref="TerrainGrid"/>: он строит маску озера
 /// и считает расстояние до края по сетке.
 /// </summary>
-internal sealed class LakeObstacle(int id, IReadOnlyList<Rect> parts) : Obstacle(id, parts)
+internal sealed class LakeObstacle(int id, IReadOnlyList<Rect> parts, WorldSettings settings) : Obstacle(id, parts)
 {
     public override ObstacleKind Kind => ObstacleKind.Lake;
 
@@ -18,6 +18,12 @@ internal sealed class LakeObstacle(int id, IReadOnlyList<Rect> parts) : Obstacle
 
     public override double SpeedFactorAt(Point point) => TerrainRules.WaterSpeedFactor;
 
-    /// <summary>Ширина мелководья: доля от размера самого озера, а не от карты.</summary>
-    public double ShoreBandWidth => Math.Clamp(Size.Width * TerrainRules.LakeShoreBandRatio, TerrainRules.LakeShoreBandMin, TerrainRules.LakeShoreBandMax);
+    /// <summary>
+    /// Ширина мелководья: доля от размера самого озера, а не от карты. Ограничители —
+    /// в клетках, чтобы на большой карте «берег» не превращался в полосу в сотни клеток.
+    /// </summary>
+    public double ShoreBandWidth => Math.Clamp(
+        Size.Width * TerrainRules.LakeShoreBandRatio,
+        settings.Cells(TerrainRules.LakeShoreBandMinCells),
+        settings.Cells(TerrainRules.LakeShoreBandMaxCells));
 }

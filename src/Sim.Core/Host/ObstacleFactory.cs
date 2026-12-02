@@ -13,8 +13,8 @@ internal class ObstacleFactory(IdContainer idContainer, WorldSettings settings)
 
         return item.Kind switch
         {
-            ObstacleKind.Lake => new LakeObstacle(id, item.Parts),
-            ObstacleKind.River => new RiverObstacle(id, item.Parts, item.FlowTarget, settings.RiverCurrent),
+            ObstacleKind.Lake => new LakeObstacle(id, item.Parts, settings),
+            ObstacleKind.River => new RiverObstacle(id, item.Parts, item.FlowTarget, settings),
             ObstacleKind.Forest => new ForestObstacle(id, item.Parts),
             _ => new RockObstacle(id, item.Parts),
         };

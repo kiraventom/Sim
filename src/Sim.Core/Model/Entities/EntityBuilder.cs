@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using Microsoft.Extensions.Logging;
 using Sim.Geometry;
 using Sim.Model.Objects;
@@ -28,9 +28,80 @@ internal class EntityBuilder
     /// </summary>
     public int SelectedObjectId { get; set; } = -1;
 
+    /// <summary>
+    /// Мир расставлен. До этого карту обходить нельзя: расстановка идёт в своём потоке,
+    /// а панель просит снапшот каждые 500 мс, и на большой карте генерация длится секунды
+    /// (на 15000×15000 препятствий десятки тысяч) — обход словаря во время его изменения
+    /// бросил бы исключение. Ставит <see cref="Sim.Host.WorldHost"/> в конце расстановки.
+    /// </summary>
+    public bool WorldReady { get; set; }
+
+    /// <summary>
+    /// Неподвижные объекты (препятствия и дома) строятся один раз: они за весь мир не
+    /// двигаются, а на большом мире их десятки тысяч — пересобирать их 60 раз в секунду
+    /// значит на каждом тике создавать мегабайты мусора.
+    /// </summary>
+    private readonly List<ObstacleEntity> _staticObstacles = [];
+    private readonly List<BuildingEntity> _staticBuildings = [];
+
+    /// <summary>id подвижных объектов — их и только их надо пересобирать каждый тик.</summary>
+    private readonly List<int> _dynamicIds = [];
+
+    private bool _staticBuilt;
+    private int _staticRectsCount = -1;
+
     public EntitySnapshot UpdateSnapshot(EntitySnapshot snapshot)
     {
         snapshot.Clear();
+
+        if (!WorldReady)
+            return snapshot;
+
+        BuildStatic();
+
+        snapshot.AddRange(_staticObstacles);
+        snapshot.AddRange(_staticBuildings);
+
+        foreach (var id in _dynamicIds)
+        {
+            if (!map.Rects.TryGetValue(id, out var rect) || !world.Objects.TryGetValue(id, out var obj))
+                continue;
+
+            if (obj is not Human human)
+                continue;
+
+            var absRect = rect.ToEntityRect(settings);
+
+            if (human.Path is Path path)
+            {
+                snapshot.Add(new HumanEntity(human.Id, absRect, human.Name));
+                AddPath(snapshot, human.Id, path);
+            }
+            else if (human.IsOutside)
+            {
+                // отдыхающего дома не рисуем: его прямоугольник стоит у стены, внутри дома
+                // он не влезает (дом непроходим) — на карте он был бы точкой у порога
+                snapshot.Add(new HumanEntity(human.Id, absRect, human.Name));
+            }
+
+            AddAreas(snapshot, human.Id, rect);
+        }
+
+        return snapshot;
+    }
+
+    /// <summary>
+    /// Собрать неподвижное и список подвижных. Пересобирается, когда меняется состав карты
+    /// (в начале мира: сначала препятствия, потом дома, потом жители).
+    /// </summary>
+    private void BuildStatic()
+    {
+        if (_staticBuilt && _staticRectsCount == map.Rects.Count)
+            return;
+
+        _staticObstacles.Clear();
+        _staticBuildings.Clear();
+        _dynamicIds.Clear();
 
         foreach (var (id, rect) in map.Rects)
         {
@@ -44,34 +115,28 @@ internal class EntityBuilder
 
             switch (obj)
             {
-                case Human human when human.Path is Path path:
-                    snapshot.Add(new HumanEntity(human.Id, absRect, human.Name));
-                    AddPath(snapshot, id, path);
-                    break;
-
-                case Human h when h is { IsOutside: true }:
-                    snapshot.Add(new HumanEntity(h.Id, absRect, h.Name));
+                case Human human:
+                    _dynamicIds.Add(human.Id);
                     break;
 
                 case Obstacle o:
                     foreach (var part in map.Parts(id))
-                        snapshot.Add(new ObstacleEntity(o.Id, part.ToEntityRect(settings), o.Kind));
+                        _staticObstacles.Add(new ObstacleEntity(o.Id, part.ToEntityRect(settings), o.Kind));
 
                     break;
 
                 case House house:
-                    snapshot.Add(new BuildingEntity(house.Id, absRect, BuildingType.House));
+                    _staticBuildings.Add(new BuildingEntity(house.Id, absRect, BuildingType.House));
                     break;
 
                 case Workplace workplace:
-                    snapshot.Add(new BuildingEntity(workplace.Id, absRect, BuildingType.Workplace));
+                    _staticBuildings.Add(new BuildingEntity(workplace.Id, absRect, BuildingType.Workplace));
                     break;
             }
-
-            AddAreas(snapshot, id, rect);
         }
 
-        return snapshot;
+        _staticBuilt = true;
+        _staticRectsCount = map.Rects.Count;
     }
 
     private void AddPath(EntitySnapshot snapshot, int id, Path path)
