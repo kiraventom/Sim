@@ -18,6 +18,13 @@ public class EntitySnapshot
 
     internal void Add(ObstacleEntity obstacle) => _obstacles.Add(obstacle);
     internal void Add(AreaEntity area) => _areas.Add(area);
+
+    /// <summary>
+    /// Добавить пачкой — так в снапшот попадают неподвижные объекты из кэша
+    /// <see cref="EntityBuilder"/>: на большом мире их десятки тысяч.
+    /// </summary>
+    internal void AddRange(IEnumerable<ObstacleEntity> obstacles) => _obstacles.AddRange(obstacles);
+    internal void AddRange(IEnumerable<BuildingEntity> buildings) => _buildings.AddRange(buildings);
     internal void Add(PathPartEntity line) => _pathParts.Add(line);
     internal void Add(HumanEntity human) => _humans.Add(human);
     internal void Add(BuildingEntity building) => _buildings.Add(building);

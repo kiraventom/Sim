@@ -1,11 +1,9 @@
-﻿using Sim.Model.Objects;
+using Sim.Model;
 using Sim.Model.Objects.Buildings;
 
 namespace Sim.Host;
 
-internal class BuildingFactory(IdContainer idContainer)
+internal class BuildingFactory(IdContainer idContainer, WorldSettings settings)
 {
-    public House BuildHouse() => new House(idContainer.NewId());
+    public House BuildHouse() => new House(idContainer.NewId(), settings);
 }
-
-

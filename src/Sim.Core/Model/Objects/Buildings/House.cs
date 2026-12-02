@@ -1,12 +1,16 @@
-using Sim.Geometry;
-
 namespace Sim.Model.Objects.Buildings;
 
 internal class House : Building
 {
+    /// <summary>
+    /// Размер дома в клетках (≈ два дерева). Именно в клетках, а не долей карты: на карте
+    /// 500×500 он занимает 6% её ширины, на 15000×15000 — 0.2%.
+    /// </summary>
+    public const double SIZE_CELLS = 30;
+
     public Human Owner { get; private set; }
 
-    public House(int id) : base(id, new Size(0.03, 0.03))
+    public House(int id, WorldSettings settings) : base(id, settings.CellsSize(SIZE_CELLS))
     {
     }
 

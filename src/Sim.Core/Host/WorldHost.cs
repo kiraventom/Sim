@@ -59,7 +59,7 @@ internal class WorldHost(
     private double _tickMsMax;
     private long _sampleMark = Stopwatch.GetTimestamp();
 
-    private readonly LandscapeGenerator _landscape = new();
+    private readonly LandscapeGenerator _landscape = new(settings);
     private readonly List<int> _waterIds = [];
     private string _landscapeInfo = "—";
 
@@ -132,6 +132,7 @@ internal class WorldHost(
             {TickInfo}
             Карта: {settings.MapWidth}×{settings.MapHeight} клеток
             Жителей: {world.Objects.Values.OfType<Human>().Count()}
+            Домов: {world.Objects.Values.OfType<House>().Count()}
             Течение реки: {(settings.RiverCurrent ? "вкл" : "выкл")}
             Препятствий: {_landscapeInfo}
             """;
@@ -251,20 +252,23 @@ internal class WorldHost(
         terrain.Build();
         map.CanStand = terrain.IsPassable;
 
-        var residents = PlaceHouses();
+        var residents = settings.Houses ? PlaceHouses() : PlaceHomeless();
 
         terrain.Build();
 
         PlaceResidents(residents);
 
         entityBuilder.SelectedObjectId = -1;
+        entityBuilder.WorldReady = true;
 
         logger.LogInformation("Карта {Width}x{Height}, местность: {Landscape}", settings.MapWidth, settings.MapHeight, _landscapeInfo);
     }
 
     private void PlaceObstacles()
     {
-        var items = _landscape.Generate(settings.ObstaclesCount);
+        // бюджет препятствий масштабируется по площади карты: плотность как на эталонной
+        // 1000×1000 — на 500×500 их вчетверо меньше, на 15000×15000 — в 225 раз больше
+        var items = _landscape.Generate(settings.ObstaclesBudget);
         var counts = new Dictionary<ObstacleKind, int>();
         var parts = 0;
 
@@ -334,10 +338,24 @@ internal class WorldHost(
         return residents;
     }
 
+    /// <summary>
+    /// «Обычный» мир: домов нет, жители просто гуляют. Дом им не нужен — план тогда
+    /// состоит из одних прогулок (см. <see cref="Plan"/>).
+    /// </summary>
+    private List<(Human Human, House House)> PlaceHomeless()
+    {
+        var residents = new List<(Human, House)>();
+
+        for (int i = 0; i < settings.HumansCount; ++i)
+            residents.Add((humanFactory.Build(), null));
+
+        return residents;
+    }
+
     private void PlaceResidents(IReadOnlyList<(Human Human, House House)> residents)
     {
         var humans = 0;
-        var houses = residents.Count;
+        var houses = residents.Count(r => r.House is not null);
 
         foreach (var (human, _) in residents)
         {

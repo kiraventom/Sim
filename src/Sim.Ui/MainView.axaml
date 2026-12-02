@@ -76,23 +76,37 @@
                 <StackPanel Spacing="10">
                     <TextBlock Text="Новый мир" FontSize="16" Foreground="#EEEEEE" />
 
-                    <StackPanel Spacing="3">
-                        <TextBlock Text="размер карты" FontSize="10" Foreground="#888888" />
-                        <ComboBox Name="MapSizeBox" HorizontalAlignment="Stretch" FontSize="13" />
+                    <!-- Мир бывает двух видов: «обычный» — готовый, без домов; «настраиваемый» —
+                         с полями ниже. По умолчанию — «обычный»: он же создаётся на старте. -->
+                    <StackPanel Orientation="Horizontal" Spacing="14">
+                        <RadioButton Name="NormalWorldRadio" Content="обычный"
+                                     IsChecked="True" IsCheckedChanged="OnWorldModeChanged" FontSize="13" />
+                        <RadioButton Name="CustomWorldRadio" Content="настраиваемый"
+                                     IsCheckedChanged="OnWorldModeChanged" FontSize="13" />
                     </StackPanel>
 
-                    <StackPanel Spacing="3">
-                        <TextBlock Text="жителей" FontSize="10" Foreground="#888888" />
-                        <NumericUpDown Name="HumansBox" Minimum="1" Maximum="200" Increment="1"
-                                       Value="20" FormatString="0" FontSize="13" />
-                    </StackPanel>
+                    <TextBlock Name="NormalWorldHint" FontSize="11" Foreground="#999999"
+                               TextWrapping="Wrap" Text="без домов · жители просто гуляют" />
 
-                    <CheckBox Name="ObstaclesBox" Content="препятствия (озеро, река, лес, камни)"
-                              IsChecked="True" FontSize="12" />
+                    <StackPanel Name="CustomWorldSettings" Spacing="10" IsVisible="False">
+                        <StackPanel Spacing="3">
+                            <TextBlock Text="размер карты" FontSize="10" Foreground="#888888" />
+                            <ComboBox Name="MapSizeBox" HorizontalAlignment="Stretch" FontSize="13" />
+                        </StackPanel>
 
-                    <StackPanel Spacing="3">
-                        <TextBlock Text="сид (пусто — случайный)" FontSize="10" Foreground="#888888" />
-                        <TextBox Name="SeedBox" FontSize="13" PlaceholderText="например 3034405" />
+                        <StackPanel Spacing="3">
+                            <TextBlock Text="жителей" FontSize="10" Foreground="#888888" />
+                            <NumericUpDown Name="HumansBox" Minimum="1" Maximum="200" Increment="1"
+                                           Value="20" FormatString="0" FontSize="13" />
+                        </StackPanel>
+
+                        <CheckBox Name="ObstaclesBox" Content="препятствия (озеро, река, лес, камни)"
+                                  IsChecked="True" FontSize="12" />
+
+                        <StackPanel Spacing="3">
+                            <TextBlock Text="сид (пусто — случайный)" FontSize="10" Foreground="#888888" />
+                            <TextBox Name="SeedBox" FontSize="13" PlaceholderText="например 3034405" />
+                        </StackPanel>
                     </StackPanel>
 
                     <TextBlock Name="NewWorldErrorText" FontSize="10" Foreground="#FFAAAA"
