@@ -127,7 +127,8 @@ internal static class Bench
 
         // размер жителя — в клетках, а не в долях карты: мир бывает от 500 до 15000
         var humanSize = settings.CellsSize(Human.SIZE_CELLS);
-        var nominalStep = settings.Cells(2.5);   // шаг жителя в клетках, а не в долях карты
+        // шаг жителя за тик при ходьбе ~1.35 м/с: 0.15–0.3 клетки, а не в долях карты
+        var nominalStep = settings.CellsPerTick(1.35);
         var random = new Random(12345);
 
         var shortPaths = new List<double>();

@@ -217,12 +217,13 @@ internal class Human : Movable
     public const double SIZE_CELLS = 5;
 
     /// <summary>
-    /// Скорость в клетках за тик (1.5–3 клетки). Именно в клетках: мир 500×500 — это тот же
-    /// мир, но вчетверо меньше по площади, поэтому всё на нём крупнее, и житель проходит
-    /// относительно карты вдвое больше за тот же тик.
+    /// Скорость ходьбы в метрах в секунду: 0.9 — прогулка, 1.8 — быстрый шаг. Мир идёт
+    /// в реальном времени (1 тик = 1/60 с мира), клетка — 10 см, поэтому шаг за тик
+    /// получается 0.15–0.3 клетки: раньше было 1.5–3, то есть 9–18 м/с (54 км/ч).
+    /// Скорость в клетках за тик по-прежнему одна на любой размер карты.
     /// </summary>
-    private const double SPEED_MIN_CELLS = 1.5;
-    private const double SPEED_MAX_CELLS = 3;
+    private const double SPEED_MIN_MPS = 0.9;
+    private const double SPEED_MAX_MPS = 1.8;
 
     public Human(Plan plan, PathProfiler pathProfiler, PathPlanner pathPlanner, TerrainGrid terrain, int id, string name, WorldSettings settings)
         : base(pathProfiler, pathPlanner, terrain, id, settings.CellsSize(SIZE_CELLS))
@@ -230,7 +231,7 @@ internal class Human : Movable
         Plan = plan;
         Name = name;
 
-        Speed = RND.Double(settings.Cells(SPEED_MIN_CELLS), settings.Cells(SPEED_MAX_CELLS));
+        Speed = RND.Double(settings.CellsPerTick(SPEED_MIN_MPS), settings.CellsPerTick(SPEED_MAX_MPS));
     }
 
     public bool AssignHouse(House house, bool force = false)

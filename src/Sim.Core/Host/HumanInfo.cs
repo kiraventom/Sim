@@ -2,7 +2,7 @@ using Sim.Geometry;
 
 namespace Sim.Host;
 
-internal readonly struct HumanInfo(int id, string name, RectI rect, double speedCellsPerSecond, string currentTask, string nextTask, PointI from, PointI to) : IObjectInfo
+internal readonly struct HumanInfo(int id, string name, RectI rect, double speedMetersPerSecond, string currentTask, string nextTask, PointI from, PointI to) : IObjectInfo
 {
     public string Text { get; } =
     $"""
@@ -10,7 +10,7 @@ internal readonly struct HumanInfo(int id, string name, RectI rect, double speed
     id: {id}
     Позиция: {rect.Left},{rect.Top}
     Размер: {rect.Size.Width}x{rect.Size.Height} клеток
-    Скорость: {speedCellsPerSecond:0.#} клеток/с
+    Скорость: {speedMetersPerSecond:0.##} м/с
     Сейчас: {currentTask}
     Дальше: {nextTask}
     Откуда: {from}

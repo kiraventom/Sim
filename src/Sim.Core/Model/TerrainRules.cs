@@ -24,8 +24,13 @@ internal static class TerrainRules
     public static readonly double LakeShoreBandMinCells = WorldSettings.Meters(1);
     public static readonly double LakeShoreBandMaxCells = WorldSettings.Meters(4);
 
-    /// <summary>Снос течением за тик, в клетках (сравнимо с шагом жителя 1.5–3 клетки).</summary>
-    public const double RiverDriftCellsPerTick = 1.5;
+    /// <summary>
+    /// Скорость течения, м/с: 1.5 — быстрое, но настоящее течение (5.4 км/ч). Шаг по течению
+    /// за тик получается 0.6 от шага жителя (0.15–0.3 клетки при ходьбе 0.9–1.8 м/с) —
+    /// то же соотношение, что было до перехода на реальное время, поэтому снос в реке
+    /// ощущается как раньше.
+    /// </summary>
+    public const double RiverDriftMetersPerSecond = 1.5;
 
     /// <summary>
     /// Зазор вокруг непроходимого, который поиск старается не задевать: 0.6 м — чуть больше
