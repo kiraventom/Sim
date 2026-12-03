@@ -267,6 +267,66 @@ public static class Program
         Check(HashBitmap(map.Source as WriteableBitmap) == afterSelect,
             "после сброса вида карта снова как была (тот же выбор, та же пауза)");
 
+        // 5а. Темп мира: «медленнее»/«быстрее» — вдвое, средняя кнопка показывает темп и
+        // возвращает 1×. Мир стоит на паузе — темп сразу видно и в кнопке, и в панели мира.
+        var speedDown = view.FindControl<Button>("SlowDownButton");
+        var speedReset = view.FindControl<Button>("SpeedResetButton");
+        var speedUp = view.FindControl<Button>("SpeedUpButton");
+        var pathsButton = view.FindControl<Button>("PathsButton");
+
+        Check(speedDown is not null && speedReset is not null && speedUp is not null && pathsButton is not null,
+            "есть кнопки темпа мира и траекторий");
+        Check((string)speedReset.Content == "×1", $"в начале темп 1×: {speedReset.Content}");
+
+        speedUp.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        speedUp.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(100);
+
+        var fastSpeed = view.WorldHostForTests.SpeedMultiplier;
+        Check(Math.Abs(fastSpeed - 4) < 0.01, $"«быстрее» удваивает темп: ×{fastSpeed:0.##}");
+        Check((string)speedReset.Content == "×4", $"на кнопке виден текущий темп: {speedReset.Content}");
+        Check(worldInfo?.Text?.Contains("Скорость: 4×") == true,
+            $"в панели мира новый темп: {OneLine(worldInfo?.Text)}");
+
+        speedDown.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(100);
+        Check(Math.Abs(view.WorldHostForTests.SpeedMultiplier - 2) < 0.01,
+            $"«медленнее» делит темп вдвое: ×{view.WorldHostForTests.SpeedMultiplier:0.##}");
+
+        speedReset.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(100);
+        Check(Math.Abs(view.WorldHostForTests.SpeedMultiplier - 1) < 1e-9,
+            $"средняя кнопка возвращает 1×: ×{view.WorldHostForTests.SpeedMultiplier:0.##}");
+
+        // 5б. Траектории: кнопка убирает маршруты и из снапшота, и с картинки.
+        // На паузе снапшот пересобирает поток мира по флагу — поэтому ждём чуть дольше тика.
+        var withPaths = HashBitmap(map.Source as WriteableBitmap);
+        var pathSnapshot = new EntitySnapshot();
+        view.WorldHostForTests.UpdateSnapshot(pathSnapshot);
+
+        Check((string)pathsButton.Content == "траектории: вкл", $"кнопка траекторий: {pathsButton.Content}");
+        Check(pathSnapshot.PathParts.Count > 0, $"маршруты жителей есть в снапшоте: {pathSnapshot.PathParts.Count}");
+
+        pathsButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(400);
+
+        var hiddenPaths = new EntitySnapshot();
+        view.WorldHostForTests.UpdateSnapshot(hiddenPaths);
+
+        Check((string)pathsButton.Content == "траектории: выкл", $"кнопка траекторий: {pathsButton.Content}");
+        Check(hiddenPaths.PathParts.Count == 0,
+            $"выключенные траектории не собираются: {hiddenPaths.PathParts.Count}");
+        Check(HashBitmap(map.Source as WriteableBitmap) != withPaths, "выключение траекторий перерисовывает карту");
+
+        pathsButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(400);
+
+        var shownAgain = new EntitySnapshot();
+        view.WorldHostForTests.UpdateSnapshot(shownAgain);
+
+        Check((string)pathsButton.Content == "траектории: вкл", $"кнопка траекторий: {pathsButton.Content}");
+        Check(shownAgain.PathParts.Count > 0, $"траектории вернулись: {shownAgain.PathParts.Count}");
+
         // 6. Пуск — карта снова меняется сама
         pause.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await Task.Delay(200);
@@ -293,7 +353,15 @@ public static class Program
 
         Check(newWorldPanel.IsVisible, "окно нового мира открылось");
         Check(normalRadio?.IsChecked == true, "в окне по умолчанию выбран «обычный»");
-        Check(customSettings?.IsVisible == false, "настройки спрятаны, пока выбран «обычный»");
+        Check(customSettings?.IsVisible == false, "настройки «настраиваемого» спрятаны, пока выбран «обычный»");
+
+        // размер мира и число жителей выбираются в любом окне — и в «обычном» тоже.
+        // IsEffectivelyVisible, а не IsVisible: у вложенных полей IsVisible свой, а
+        // спрятан ли их родитель, знает только платформа.
+        Check(mapSizeBox?.IsEffectivelyVisible == true, "в «обычном» мире виден выбор размера мира");
+        Check(humansBox?.IsEffectivelyVisible == true, "в «обычном» мире виден выбор числа жителей");
+        Check(obstaclesBox?.IsEffectivelyVisible == false && seedBox?.IsEffectivelyVisible == false,
+            "у «обычного» нет полей препятствий и сида — они только у настраиваемого");
         // Мельче 2000 (200 м) вариантов нет: с настоящими размерами (озеро радиусом 30–55 м,
         // русло 12–22 м) на 50–100 м от них оставались огрызки.
         Check((mapSizeBox?.ItemsSource as IEnumerable<string>)?.Count() == 4,
@@ -537,6 +605,95 @@ public static class Program
     }
 
     /// <summary>
+    /// Доля карты под водой озера. Считаем по сетке 64×64 и по UNION плит: сумма площадей
+    /// врёт (плиты клипаются друг с другом), а габарит — тем более (в его углах воды нет).
+    /// </summary>
+    private static double LakeShare(EntitySnapshot snapshot, int mapSide)
+    {
+        var parts = snapshot.Obstacles
+            .Where(o => o.Kind == ObstacleKind.Lake)
+            .Select(o => o.Rect)
+            .ToList();
+
+        if (parts.Count == 0)
+            return 0;
+
+        const int steps = 64;
+        var wet = 0;
+
+        for (int y = 0; y < steps; ++y)
+        {
+            var py = (y + 0.5) / steps * mapSide;
+
+            for (int x = 0; x < steps; ++x)
+            {
+                var px = (x + 0.5) / steps * mapSide;
+
+                if (parts.Any(p => px >= p.Left && px <= p.Right && py >= p.Top && py <= p.Bottom))
+                    ++wet;
+            }
+        }
+
+        return wet / (double)(steps * steps);
+    }
+
+    /// Две самые далёкие друг от друга сухие (нормальной скорости) клетки сетки: начало
+    /// и конец «маршрута через всю карту». Сетка 320×320 — перебор дешёвый.
+    /// </summary>
+    private static (Point From, Point To) FarthestDryPair(TerrainGrid terrain)
+    {
+        var size = terrain.Size;
+        var from = Point.INVALID;
+        var to = Point.INVALID;
+
+        // первая точка — сухая клетка ближе всех к левому верхнему углу карты
+        var bestCorner = double.MaxValue;
+
+        for (int y = 0; y < size; ++y)
+        {
+            for (int x = 0; x < size; ++x)
+            {
+                if (terrain.CellSpeed(x, y) < 0.999)
+                    continue;
+
+                var point = terrain.CellCenter(y * size + x);
+                var toCorner = point.X * point.X + point.Y * point.Y;
+
+                if (toCorner >= bestCorner)
+                    continue;
+
+                bestCorner = toCorner;
+                from = point;
+            }
+        }
+
+        if (from.IsInvalid())
+            return (new Point(0.05, 0.05), new Point(0.95, 0.95));
+
+        var bestDistance = -1.0;
+
+        for (int y = 0; y < size; ++y)
+        {
+            for (int x = 0; x < size; ++x)
+            {
+                if (terrain.CellSpeed(x, y) < 0.999)
+                    continue;
+
+                var point = terrain.CellCenter(y * size + x);
+                var distance = (point - from).Length;
+
+                if (distance <= bestDistance)
+                    continue;
+
+                bestDistance = distance;
+                to = point;
+            }
+        }
+
+        return (from, to);
+    }
+
+    /// <summary>
     /// Проверки мира без UI: то, что глазами не видно — типы препятствий, штрафы
     /// местности, снос течением, выбор маршрута и плавность движения.
     /// </summary>
@@ -583,6 +740,12 @@ public static class Program
         var rocks = snapshot.Obstacles.Where(o => o.Kind == ObstacleKind.Rock).Select(o => o.ObjectId).Distinct().Count();
 
         Check(lakes.Count >= 5, $"озеро одно и собрано из плит: {lakes.Count}");
+
+        // Правка 2026-12-03: озеро было 30–55 м радиуса («пруд»), стало 100–190 м —
+        // на любой карте это заметная часть, но не больше 40% (суша остаётся жителям).
+        var lakeShare = LakeShare(snapshot, ProbeSettings.MapWidth);
+
+        Check(lakeShare is > 0.08 and < 0.45, $"озеро крупное: {lakeShare:P0} карты под водой");
         Check(rivers.Count >= 5, $"река — цепочка сегментов: {rivers.Count}");
         Check(trees > 20, $"деревьев много: {trees}");
         Check(rocks > 5, $"камни есть: {rocks}");
@@ -619,8 +782,10 @@ public static class Program
         // а скорость — настоящая (0.9–1.8 м/с), то есть 0.15–0.3 клетки за тик. Берём середину.
         var NominalStep = ProbeSettings.CellsPerTick(1.35);
 
-        var from = new Point(0.05, 0.05);
-        var to = new Point(0.95, 0.95);
+        // Точки «маршрута через карту»: раньше это были углы (0.05,0.05) и (0.95,0.95),
+        // но озеро может срезать край карты, и угол оказывается глубоко в воде.
+        // Берём две сухие проходимые клетки — от угла и самую далёкую от неё.
+        var (from, to) = FarthestDryPair(terrain);
 
         // если цель видно по обычной земле, никакой поиск не нужен — план обязан быть Green
         var directClear = finder.IsDirectLineClear(from, to);
@@ -1016,6 +1181,10 @@ public static class Program
         var flow = drift.Normalize();
         var across = new Point(-flow.Y, flow.X);
 
+        // озеро нужно уже на поиске берега: берег на другом берегу русла может оказаться
+        // мелководьем озера — это не берег, с него план уходит в обход озера
+        var lake = world.Objects.Values.OfType<LakeObstacle>().FirstOrDefault();
+
         // ищем точку в воде, от которой есть проходимый берег по другую сторону русла.
         // Отступ — в ширинах русла, а не в долях карты: после того как русло стало
         // 12–22 м, «5% карты» (100 клеток на 2000) оказались внутри самой воды
@@ -1025,7 +1194,12 @@ public static class Program
         Point start = Point.INVALID;
         var bank = Point.INVALID;
 
-        foreach (var part in river.Parts.OrderByDescending(p => p.Width * p.Height))
+        // берег ищем на нескольких дистанциях: 1.5 ширины русла может попасть в озеро или
+        // в рощу на самом берегу, а 2–2.5 ширины — уже суша
+        // переходим там, где русло уже: на плёсе шириной 22 м с течением 1.5 м/с
+        // переплыть его успевает не каждый житель (прогулка 0.9–1.8 м/с), и проверка
+        // начинала мерить удачу, а не геометрию перехода
+        foreach (var part in river.Parts.OrderBy(p => p.Width))
         {
             var candidateStart = part.Center;
 
@@ -1034,17 +1208,24 @@ public static class Program
 
             foreach (var sign in new[] { 1.0, -1.0 })
             {
-                var candidateBank = candidateStart + across * (bankDistance * sign);
+                foreach (var distance in new[] { 1.5, 2.0, 2.5 })
+                {
+                    var candidateBank = candidateStart + across * (bankDistance * distance * sign);
 
-                if (!IsInside(candidateBank, 0.05) || !terrain.IsPassable(candidateBank))
-                    continue;
+                    if (!IsInside(candidateBank, 0.04) || !terrain.IsPassable(candidateBank))
+                        continue;
 
-                if (river.Contains(candidateBank))
-                    continue;
+                    if (river.Contains(candidateBank) || lake?.Contains(candidateBank) == true)
+                        continue;
 
-                start = candidateStart;
-                bank = candidateBank;
-                break;
+                    start = candidateStart;
+                    bank = candidateBank;
+                    bankDistance *= distance;
+                    break;
+                }
+
+                if (!start.IsInvalid())
+                    break;
             }
 
             if (!start.IsInvalid())
@@ -1053,6 +1234,16 @@ public static class Program
 
         if (start.IsInvalid())
         {
+            var why = new List<string>();
+
+            foreach (var part in river.Parts.OrderByDescending(p => p.Width * p.Height).Take(4))
+            {
+                var c = part.Center;
+                why.Add($"[{c.X:0.000},{c.Y:0.000}] inside={IsInside(c, 0.08)} walk={terrain.IsPassable(c)}"
+                    + $" speed={terrain.SpeedFactorAt(c):0.00}");
+            }
+
+            Results.Add("  (берег не нашёлся: " + string.Join("; ", why) + ")");
             Check(false, "нашлось место для проверки перехода");
             return;
         }
@@ -1130,7 +1321,7 @@ public static class Program
             + $"ширина русла {channel * ProbeSettings.MapWidth:0})");
 
         // --- переход с берега на берег: тут план обязан дать перпендикуляр ---
-        CheckRiverCrossingFromBank(profiler, terrain, river, flow, across);
+        CheckRiverCrossingFromBank(profiler, terrain, river, lake, flow, across);
 
         // контроль: если идти «как будто воды нет» — прямо против течения, житель не сдвинется
         var upstream = start - flow * 0.05;
@@ -1150,28 +1341,38 @@ public static class Program
 
     /// <summary>
     /// Житель стоит на берегу, цель — на другом берегу выше по течению. План обязан
-    /// содержать ровно один мокрый сегмент, и он должен идти поперёк русла.
+    /// привести на другой берег и не тащить вверх по течению.
+    ///
+    /// Раньше здесь требовался строгий перпендикуляр, но это перестало быть правдой,
+    /// когда лес стал густым: вода (×0.5) быстрее рощи (×0.25), и планировщик честно
+    /// идёт вдоль русла вниз по течению, а не сквозь лес. Важно только одно:
+    /// он не должен идти против течения.
     /// </summary>
-    private static void CheckRiverCrossingFromBank(PathProfiler profiler, TerrainGrid terrain, RiverObstacle river, Point flow, Point across)
+    private static void CheckRiverCrossingFromBank(PathProfiler profiler, TerrainGrid terrain, RiverObstacle river, LakeObstacle lake, Point flow, Point across)
     {
         Point start = Point.INVALID;
         Point target = Point.INVALID;
 
-        foreach (var part in river.Parts.OrderByDescending(p => p.Width * p.Height))
+        // сколько просим пройти вверх по течению: доля от ширины русла, а не от карты.
+        // «5% карты» — это 10 м, а сам переход — 18–27 м: цель уезжала на 40° от перпендикуляра,
+        // и план из двух узлов честно шёл наискосок против течения
+        var channel = river.Parts.Max(p => p.Width);
+
+        foreach (var part in river.Parts.OrderBy(p => p.Width))
         {
             var middle = part.Center;
 
             if (!IsInside(middle, 0.12))
                 continue;
 
-            var near = StepToDry(terrain, middle, new Point(-across.X, -across.Y));
-            var far = StepToDry(terrain, middle, across);
+            var near = StepToDry(terrain, middle, new Point(-across.X, -across.Y), lake);
+            var far = StepToDry(terrain, middle, across, lake);
 
             if (near.IsInvalid() || far.IsInvalid())
                 continue;
 
             // цель — на дальнем берегу и выше по течению (как раз «путь против течения»)
-            var targetCandidate = far - flow * 0.05;
+            var targetCandidate = far - flow * (channel * 0.4);
 
             if (!IsInside(targetCandidate, 0.05) || !terrain.IsPassable(targetCandidate) || !terrain.DriftAt(targetCandidate).IsZero())
                 continue;
@@ -1208,6 +1409,8 @@ public static class Program
             return;
 
         var nodes = Nodes(plan.Path).ToList();
+
+        // косинус со знаком: больше нуля — вниз по течению, меньше — против
         var wet = new List<double>();
 
         for (int i = 1; i < nodes.Count; ++i)
@@ -1218,18 +1421,22 @@ public static class Program
                 continue;
 
             var direction = (nodes[i] - nodes[i - 1]).Normalize();
-            wet.Add(Math.Abs(direction.X * localFlow.X + direction.Y * localFlow.Y));
+            wet.Add(direction.X * localFlow.X + direction.Y * localFlow.Y);
         }
 
         Results.Add($"план с берега на берег: узлов {nodes.Count}, мокрых сегментов {wet.Count} "
                     + $"(косинус к течению: {string.Join(", ", wet.Select(c => c.ToString("0.00")))})");
 
         if (wet.Count > 0)
-            Check(wet.All(c => c < 0.35), "переход через реку идёт поперёк течения");
+            Check(wet.Min() > -0.35, "переход через реку не тянет против течения");
     }
 
-    /// <summary>Шаг в направлении до сухого проходимого места (плюс запас в пару клеток).</summary>
-    private static Point StepToDry(TerrainGrid terrain, Point from, Point direction)
+    /// <summary>
+    /// Шаг в направлении до сухого проходимого места (плюс запас в пару клеток).
+    /// Берег озера не годится: там проходимо, но это уже другое препятствие — план
+    /// с такого «берега» уходит в обход озера, и мерять переход через русло не на чем.
+    /// </summary>
+    private static Point StepToDry(TerrainGrid terrain, Point from, Point direction, LakeObstacle lake)
     {
         var point = from;
         var step = terrain.CellSize;
@@ -1245,6 +1452,9 @@ public static class Program
         point += direction * (step * 2);
 
         if (!IsInside(point, 0.02) || !terrain.IsPassable(point) || !terrain.DriftAt(point).IsZero())
+            return Point.INVALID;
+
+        if (lake is not null && lake.Contains(point))
             return Point.INVALID;
 
         return point;

@@ -53,10 +53,54 @@ internal sealed class LandscapeGenerator(WorldSettings settings)
     /// <summary>Где начинается русло: 1 м от края — на краю карты, но без обрезки плиты.</summary>
     private static readonly double BORDER_INSET_CELLS = WorldSettings.Meters(1);
 
-    /// <summary>Озеро: радиус 30–55 м, то есть водомоина 60–110 м в поперечнике.</summary>
-    private static readonly double LAKE_RADIUS_MIN_CELLS = WorldSettings.Meters(30);
-    private static readonly double LAKE_RADIUS_MAX_CELLS = WorldSettings.Meters(55);
-    private static readonly double LAKE_FALLBACK_RADIUS_CELLS = WorldSettings.Meters(30);
+    /// <summary>
+    /// Озеро: радиус 100–190 м, то есть водное зерно 200–380 м в поперечнике — втрое-вчетверо
+    /// крупнее прежнего (было 30–55 м, и это читалось как пруд).
+    /// </summary>
+    private static readonly double LAKE_RADIUS_MIN_CELLS = WorldSettings.Meters(100);
+    private static readonly double LAKE_RADIUS_MAX_CELLS = WorldSettings.Meters(190);
+
+    /// <summary>Запасной размер, когда свободного места под большое озеро не нашлось: 60 м радиуса.</summary>
+    private static readonly double LAKE_FALLBACK_RADIUS_CELLS = WorldSettings.Meters(60);
+
+    /// <summary>
+    /// Больше этой доли карты озеро не занимает: край карты режет воду (на маленькой карте
+    /// оно уходит за границу), но суша должна остаться — иначе жителям негде стоять,
+    /// а домам и рощам негде поместиться.
+    /// </summary>
+    private const double LAKE_MAX_MAP_SHARE = 0.40;
+
+    /// <summary>
+    /// Какая доля самого озера должна попасть на карту: меньше — это не озеро, а мокрый
+    /// угол у края, брать такой вариант незачем.
+    /// </summary>
+    private const double LAKE_MIN_VISIBLE_SHARE = 0.30;
+
+    /// <summary>
+    /// И сколько это минимум в долях карты: на карте 100 м озеро целиком в неё не влезает,
+    /// и «30% озера» — это больше самой карты. 10% — нижняя граница «это ещё озеро».
+    /// </summary>
+    private const double LAKE_MIN_MAP_SHARE = 0.10;
+
+    /// <summary>Сколько раз пробуем поставить озеро, прежде чем взять запасное поменьше.</summary>
+    private const int LAKE_ATTEMPTS = 60;
+
+    /// <summary>
+    /// Первые попытки — центр внутри карты (на большой карте озеро влезает целиком).
+    /// Дальше центр уводим за край: на маленькой карте так получается берег, а не вода
+    /// посреди поля размером в полкарты.
+    /// </summary>
+    private const int LAKE_ATTEMPTS_INSIDE = 20;
+
+    /// <summary>Разрешение сетки для подсчёта «сколько воды попало на карту».</summary>
+    private const int SHARE_RESOLUTION = 128;
+
+    /// <summary>
+    /// Какая доля прямоугольника rx×ry (эллипса) реально залита водой: плиты клипаются
+    /// и дают не эллипс, а фигуру вроде восьмёрки. Нужно, чтобы сравнивать «сколько воды
+    /// попало на карту» с площадью самого озера.
+    /// </summary>
+    private const double LAKE_SHAPE_FILL = 0.80;
 
     /// <summary>От края карты до озера река должна пройти хотя бы 40 м — иначе излучинам негде быть.</summary>
     private static readonly double RIVER_MIN_DISTANCE_CELLS = WorldSettings.Meters(40);
@@ -67,6 +111,12 @@ internal sealed class LandscapeGenerator(WorldSettings settings)
 
     /// <summary>Ширина протоки в вырожденном случае (озеро в центре занятой карты): 14 м.</summary>
     private static readonly double RIVER_FALLBACK_WIDTH_CELLS = WorldSettings.Meters(14);
+
+    /// <summary>
+    /// Сколько сегментов минимум должно быть у русла. Меньше — это не река, а лужа у берега:
+    /// так бывало, когда река начиналась прямо в воде срезанного краем озера.
+    /// </summary>
+    private const int RIVER_MIN_PARTS = 12;
 
     // --- форма русла: всё в ширинах русла, а не в клетках карты ---------------
     // Это и есть лечение «прямой палки»: длина волны и амплитуда привязаны к самой
@@ -107,20 +157,57 @@ internal sealed class LandscapeGenerator(WorldSettings settings)
     /// <summary>Излучина не уводит русло от прямой дальше этой доли карты.</summary>
     private const double RIVER_MAX_LATERAL = 0.15;
 
-    /// <summary>Дерево: крона 6–10 м (у взрослого дуба 8–12 м).</summary>
-    private static readonly double TREE_SIZE_MIN_CELLS = WorldSettings.Meters(6);
-    private static readonly double TREE_SIZE_MAX_CELLS = WorldSettings.Meters(10);
+    /// <summary>
+    /// Дерево: крона 4–12 м. Разброс шире прежних 6–10 м не для красоты: при одинаковых
+    /// квадратах роща читалась как грядка (деревья встают вплотную, и стыки идут рядами).
+    /// </summary>
+    private static readonly double TREE_SIZE_MIN_CELLS = WorldSettings.Meters(4);
+    private static readonly double TREE_SIZE_MAX_CELLS = WorldSettings.Meters(12);
 
     /// <summary>
-    /// Пятно леса: радиус 14–22 м. Десяток деревьев с кроной 6–10 м физически не
-    /// помещается в круг радиусом меньше 15 м (они не налезают друг на друга), а пятно
-    /// шире 25 м — это уже не роща, а половина карты 200×200.
+    /// Пятно леса: радиус 45–90 м (прежде было 14–22 м) — роща занимает заметную часть
+    /// карты, а не пятачок с десятком деревьев. Форма не круглая: пятно собирается из
+    /// нескольких перекрывающихся кругов-лепестков (см. <see cref="BuildClusterLobes"/>).
     /// </summary>
-    private static readonly double FOREST_CLUSTER_RADIUS_MIN_CELLS = WorldSettings.Meters(14);
-    private static readonly double FOREST_CLUSTER_RADIUS_MAX_CELLS = WorldSettings.Meters(22);
+    private static readonly double FOREST_CLUSTER_RADIUS_MIN_CELLS = WorldSettings.Meters(45);
+    private static readonly double FOREST_CLUSTER_RADIUS_MAX_CELLS = WorldSettings.Meters(90);
 
-    /// <summary>Сколько деревьев в одном кластере (среднее).</summary>
-    private const int TREES_PER_CLUSTER = 11;
+    /// <summary>
+    /// Больше этой доли карты радиус рощи не бывает: на карте 200 м пятно радиусом 90 м —
+    /// это весь мир. На больших картах ограничитель не срабатывает, там рощи по 90–180 м.
+    /// </summary>
+    private const double FOREST_CLUSTER_MAX_MAP_SHARE = 0.22;
+
+    /// <summary>Из скольких кругов собирается пятно: 3–5 — край получается неправильным.</summary>
+    private const int CLUSTER_LOBES_MIN = 3;
+    private const int CLUSTER_LOBES_MAX = 5;
+
+    /// <summary>
+    /// Сколько деревьев в одном пятне (среднее). Раньше было 11 — «кучка»; теперь роща
+    /// заполняется плотно, а число пятен выбирается по числу деревьев.
+    /// </summary>
+    private const int TREES_PER_CLUSTER = 40;
+
+    /// <summary>Сколько раз пробуем поставить одно дерево в пятне, прежде чем его пропустить.</summary>
+    private const int TREE_ATTEMPTS = 48;
+
+    /// <summary>Сколько раз ищем место под пятно, прежде чем бросить эту попытку.</summary>
+    private const int CLUSTER_PLACEMENT_ATTEMPTS = 40;
+
+    /// <summary>Сколько точек проверяем, когда считаем «сколько вокруг свободно».</summary>
+    private const int CLUSTER_SAMPLES = 40;
+
+    /// <summary>
+    /// Какая доля площади пятна должна быть свободна, чтобы туда сажать рощу. Половина —
+    /// норма: пятно и так стоит у воды, лепестки частично заходят на неё.
+    /// </summary>
+    private const double CLUSTER_MIN_FREE_SHARE = 0.45;
+
+    /// <summary>
+    /// Сколько пятен подряд должно не найти места, чтобы признать: леса в этом мире больше нет.
+    /// (Без этого на плотной карте мы бы перебирали сотни бесполезных центров.)
+    /// </summary>
+    private const int CLUSTER_FAILURES_MAX = 8;
 
     /// <summary>Камень: 0.5–1.5 м — валун, через который не пройдёшь, но и не скала.</summary>
     private static readonly double ROCK_SIZE_MIN_CELLS = WorldSettings.Meters(0.5);
@@ -173,38 +260,186 @@ internal sealed class LandscapeGenerator(WorldSettings settings)
         return items;
     }
 
+    /// <summary>
+    /// Озеро: одно на карту, крупное. Край карты его режет — на маленькой карте вода уходит
+    /// за границу («озеро больше мира»), но больше <see cref="LAKE_MAX_MAP_SHARE"/> карты
+    /// вода не занимает: суша остаётся жителям, домам и рощам.
+    /// </summary>
     private LandscapeItem CreateLake()
     {
-        for (int attempt = 0; attempt < 40; ++attempt)
+        for (int attempt = 0; attempt < LAKE_ATTEMPTS; ++attempt)
         {
             var rx = RandCells(LAKE_RADIUS_MIN_CELLS, LAKE_RADIUS_MAX_CELLS);
             var ry = rx * RND.Double(0.72, 1.0);
-            var margin = C(MAP_MARGIN_CELLS);
 
-            if (margin * 2 + rx * 2 >= 1 || margin * 2 + ry * 2 >= 1)
-                break;   // карта настолько мала, что озеро такого размера не влезает
+            // Первые попытки — центр на карте (на большой карте озеро влезает целиком);
+            // дальше центр уводим за край: иначе на карте 200 м озеро радиусом 150 м
+            // залило бы весь мир.
+            var (cx, cy) = attempt < LAKE_ATTEMPTS_INSIDE
+                ? (RND.Double(0, 1), RND.Double(0, 1))
+                : OffMapCenter(rx, ry);
 
-            var cx = RND.Double(margin + rx, 1 - margin - rx);
-            var cy = RND.Double(margin + ry, 1 - margin - ry);
+            var parts = ClipToMap(BuildLakeParts(cx, cy, rx, ry));
 
-            var parts = BuildLakeParts(cx, cy, rx, ry);
-            var bounds = Rect.Union(parts);
+            if (parts.Length < 4)
+                continue;   // от озера осталась одна полоска у края — это не озеро
 
-            if (!IsInsideMap(bounds) || _taken.Overlaps(bounds))
+            // сколько воды реально легло на карту, и сколько её было всего:
+            // первое не должно задавить сушу, второе — уйти за край больше чем на 2/3
+            var share = MapShare(parts);
+            var nominalShare = Math.PI * rx * ry * LAKE_SHAPE_FILL;
+
+            // порог видимой части — не больше 10% карты: на маленькой карте озеро целиком
+            // больше её (радиус 100–190 м при стороне 100 м), и без этого ограничителя
+            // проверка требовала бы больше воды, чем есть места, — все попытки отваливались бы,
+            // и мир получал озеро-заплатку в центре
+            var visibleNeeded = Math.Min(nominalShare * LAKE_MIN_VISIBLE_SHARE, LAKE_MIN_MAP_SHARE);
+
+            if (share > LAKE_MAX_MAP_SHARE || share < visibleNeeded)
                 continue;
 
-            _taken.Add(bounds);
-            return new LandscapeItem(ObstacleKind.Lake, parts, new Point(cx, cy));
+            // озеро не должно разрезать карту надвое: если вода срезает сразу обе
+            // противоположные границы, обойти её негде, и левый берег с правым
+            // (или верх с низом) становятся двумя разными мирами
+            if (SpansMap(parts))
+                continue;
+
+            var bounds = Rect.Union(parts);
+
+            if (_taken.Overlaps(bounds))
+                continue;
+
+            // в сетку занятости кладём плиты, а не габарит: габарит большого озера —
+            // это полкарты, и суша внутри него осталась бы без деревьев и камней
+            foreach (var part in parts)
+                _taken.Add(part);
+
+            return new LandscapeItem(ObstacleKind.Lake, parts, LargestPartCenter(parts));
         }
 
-        // карта занята настолько, что озера не нашлось — отдаём маленькое в центр
+        // ничего не нашлось (карта крошечная или уже занята) — маленькое озеро в центр
         var fallbackRadius = Math.Min(C(LAKE_FALLBACK_RADIUS_CELLS), 0.3);
-        var fallback = BuildLakeParts(0.5, 0.5, fallbackRadius, fallbackRadius * 0.9);
-        _taken.Add(Rect.Union(fallback));
-        return new LandscapeItem(ObstacleKind.Lake, fallback, new Point(0.5, 0.5));
+        var fallback = ClipToMap(BuildLakeParts(0.5, 0.5, fallbackRadius, fallbackRadius * 0.9));
+
+        foreach (var part in fallback)
+            _taken.Add(part);
+
+        return new LandscapeItem(ObstacleKind.Lake, fallback, LargestPartCenter(fallback));
     }
 
-    /// <summary>Пять клипающихся плит (середина, север, юг, запад, восток) плюс два залива.</summary>
+    /// <summary>
+    /// Центр за краем карты: вода заходит с одной стороны, как берег большого озера —
+    /// так на маленькой карте озеро режется границей, а не заливает её целиком.
+    /// </summary>
+    private static (double X, double Y) OffMapCenter(double rx, double ry)
+    {
+        var depthX = RND.Double(0.05, 0.70) * rx;
+        var depthY = RND.Double(0.05, 0.70) * ry;
+
+        return RND.Int(4) switch
+        {
+            0 => (-depthX, RND.Double(0, 1)),
+            1 => (1 + depthX, RND.Double(0, 1)),
+            2 => (RND.Double(0, 1), -depthY),
+            _ => (RND.Double(0, 1), 1 + depthY),
+        };
+    }
+
+    /// <summary>Обрезать плиты по краю карты; плиты, оставшиеся за краем, выбросить.</summary>
+    private static Rect[] ClipToMap(IEnumerable<Rect> parts)
+    {
+        var clipped = new List<Rect>();
+
+        foreach (var part in parts)
+        {
+            var left = Math.Max(0, part.Left);
+            var top = Math.Max(0, part.Top);
+            var right = Math.Min(1, part.Right);
+            var bottom = Math.Min(1, part.Bottom);
+
+            if (right - left < 1e-6 || bottom - top < 1e-6)
+                continue;
+
+            clipped.Add(new Rect(left, top, right, bottom));
+        }
+
+        return [.. clipped];
+    }
+
+    /// <summary>Трогает ли фигура обе противоположные границы карты (то есть режет её надвое).</summary>
+    private static bool SpansMap(IReadOnlyList<Rect> parts)
+    {
+        var left = false;
+        var right = false;
+        var top = false;
+        var bottom = false;
+
+        foreach (var part in parts)
+        {
+            left |= part.Left <= 1e-9;
+            right |= part.Right >= 1 - 1e-9;
+            top |= part.Top <= 1e-9;
+            bottom |= part.Bottom >= 1 - 1e-9;
+        }
+
+        return (left && right) || (top && bottom);
+    }
+
+    /// <summary>Какую долю карты занимает UNION этих прямоугольников (без двойного счёта).</summary>
+    private static double MapShare(IReadOnlyList<Rect> parts)
+    {
+        var mask = new bool[SHARE_RESOLUTION * SHARE_RESOLUTION];
+        var marked = 0;
+
+        foreach (var part in parts)
+        {
+            var x0 = Math.Clamp((int)Math.Floor(part.Left * SHARE_RESOLUTION), 0, SHARE_RESOLUTION - 1);
+            var x1 = Math.Clamp((int)Math.Ceiling(part.Right * SHARE_RESOLUTION) - 1, 0, SHARE_RESOLUTION - 1);
+            var y0 = Math.Clamp((int)Math.Floor(part.Top * SHARE_RESOLUTION), 0, SHARE_RESOLUTION - 1);
+            var y1 = Math.Clamp((int)Math.Ceiling(part.Bottom * SHARE_RESOLUTION) - 1, 0, SHARE_RESOLUTION - 1);
+
+            for (int y = y0; y <= y1; ++y)
+            {
+                var row = y * SHARE_RESOLUTION;
+
+                for (int x = x0; x <= x1; ++x)
+                {
+                    if (mask[row + x])
+                        continue;
+
+                    mask[row + x] = true;
+                    ++marked;
+                }
+            }
+        }
+
+        return marked / (double)mask.Length;
+    }
+
+    /// <summary>Центр самой крупной плиты: точка гарантированно в воде — к ней течёт река.</summary>
+    private static Point LargestPartCenter(IReadOnlyList<Rect> parts)
+    {
+        var best = parts[0];
+        var bestArea = 0.0;
+
+        foreach (var part in parts)
+        {
+            var area = part.Width * part.Height;
+
+            if (area <= bestArea)
+                continue;
+
+            bestArea = area;
+            best = part;
+        }
+
+        return best.Center;
+    }
+
+    /// <summary>
+    /// Пять клипающихся плит (середина, север, юг, запад, восток) плюс заливы случайного
+    /// размера по кругу — форма выходит неправильной, без «креста» из пяти квадратов.
+    /// </summary>
     private static Rect[] BuildLakeParts(double cx, double cy, double rx, double ry)
     {
         var parts = new List<Rect>
@@ -216,12 +451,23 @@ internal sealed class LandscapeGenerator(WorldSettings settings)
             new(cx - 0.10 * rx, cy - 0.45 * ry, cx + 0.95 * rx, cy + 0.42 * ry),
         };
 
-        // заливы: чтобы форма была не симметричной
-        parts.Add(new Rect(cx + 0.45 * rx, cy + 0.25 * ry, cx + 0.80 * rx, cy + 0.70 * ry));
-        parts.Add(new Rect(cx - 0.75 * rx, cy - 0.70 * ry, cx - 0.40 * rx, cy - 0.30 * ry));
+        // заливы и мысы: 3–5 плит по кругу, у каждой свой размах и своё смещение
+        var bays = RND.Int(3, 6);
+
+        for (int i = 0; i < bays; ++i)
+        {
+            var angle = RND.Double(0, Math.PI * 2);
+            var distance = RND.Double(0.45, 0.85);
+            var halfX = rx * RND.Double(0.18, 0.42);
+            var halfY = ry * RND.Double(0.18, 0.42);
+            var bx = cx + Math.Cos(angle) * rx * distance;
+            var by = cy + Math.Sin(angle) * ry * distance;
+
+            parts.Add(new Rect(bx - halfX, by - halfY, bx + halfX, by + halfY));
+        }
 
         for (int i = 0; i < parts.Count; ++i)
-            parts[i] = Jitter(parts[i], rx * 0.05, ry * 0.05);
+            parts[i] = Jitter(parts[i], rx * 0.06, ry * 0.06);
 
         return [.. parts];
     }
@@ -230,9 +476,15 @@ internal sealed class LandscapeGenerator(WorldSettings settings)
     {
         // русло обязано реально упереться в воду: раньше конец проверялся по габариту
         // озера, а в углах габарита воды нет — река заканчивалась «в воздухе»
-        for (int attempt = 0; attempt < 30; ++attempt)
+        for (int attempt = 0; attempt < 40; ++attempt)
         {
-            var start = RandomBorderPoint();
+            // исток — сухая точка на дальней от озера границе: если брать любую, русло
+            // может упасть в воду почти сразу и остаться огрызком вдоль края карты
+            var start = FarthestDryBorderPoint(lake);
+
+            if (IsWater(lake, start))
+                continue;
+
             var distance = (lake.FlowTarget - start).Length;
 
             if (distance < C(RIVER_MIN_DISTANCE_CELLS))
@@ -243,8 +495,8 @@ internal sealed class LandscapeGenerator(WorldSettings settings)
                 RandCells(RIVER_WIDTH_MIN_CELLS, RIVER_WIDTH_MAX_CELLS),
                 1.0);
 
-            if (!ReachesWater(lake, parts[^1]))
-                continue;
+            if (parts.Count < RIVER_MIN_PARTS || !ReachesWater(lake, parts[^1]))
+                continue;   // огрызок у самого берега — это не река
 
             var item = new LandscapeItem(ObstacleKind.River, [.. parts], lake.FlowTarget);
 
@@ -256,8 +508,8 @@ internal sealed class LandscapeGenerator(WorldSettings settings)
             return item;
         }
 
-        // не нашлось извилистого варианта — протока почти по прямой от ближайшего края
-        var fallbackStart = ClosestBorderPoint(lake.FlowTarget);
+        // не нашлось извилистого варианта — протока почти по прямой от сухого края
+        var fallbackStart = DryBorderPoint(lake);
         var fallback = BuildRiverChain(fallbackStart, lake, C(RIVER_FALLBACK_WIDTH_CELLS), 0.3);
         var fallbackItem = new LandscapeItem(ObstacleKind.River, [.. fallback], lake.FlowTarget);
 
@@ -265,6 +517,86 @@ internal sealed class LandscapeGenerator(WorldSettings settings)
             _taken.Add(part);
 
         return fallbackItem;
+    }
+
+    /// <summary>
+    /// Сухая точка на краю карты, самая далёкая от воды: оттуда река получается длинной
+    /// и идёт через карту, а не липнет к границе рядом с озером.
+    /// </summary>
+    private Point FarthestDryBorderPoint(LandscapeItem lake)
+    {
+        var best = DryBorderPoint(lake);
+        var bestDistance = (lake.FlowTarget - best).Length;
+
+        for (int attempt = 0; attempt < 24; ++attempt)
+        {
+            var candidate = RandomBorderPoint();
+
+            if (IsWater(lake, candidate))
+                continue;
+
+            var distance = (lake.FlowTarget - candidate).Length;
+
+            if (distance <= bestDistance)
+                continue;
+
+            bestDistance = distance;
+            best = candidate;
+        }
+
+        return best;
+    }
+
+    /// <summary>Лежит ли точка в воде озера.</summary>
+    private static bool IsWater(LandscapeItem lake, Point point)
+    {
+        foreach (var part in lake.Parts)
+        {
+            if (part.Contains(point))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Сухая точка на краю карты, ближайшая к озеру: оттуда строим запасную протоку.
+    /// Считать «ближайшую точку края» по геометрии нельзя — край карты может быть весь
+    /// под водой срезанного озером берега.
+    /// </summary>
+    private Point DryBorderPoint(LandscapeItem lake)
+    {
+        var inset = C(BORDER_INSET_CELLS);
+        var best = ClosestBorderPoint(lake.FlowTarget);
+        var bestDistance = double.MaxValue;
+
+        for (int i = 1; i < 40; ++i)
+        {
+            var t = i / 40.0;
+            var candidates = new[]
+            {
+                new Point(inset, t),
+                new Point(1 - inset, t),
+                new Point(t, inset),
+                new Point(t, 1 - inset),
+            };
+
+            foreach (var candidate in candidates)
+            {
+                if (IsWater(lake, candidate))
+                    continue;
+
+                var distance = (lake.FlowTarget - candidate).Length;
+
+                if (distance >= bestDistance || distance < C(RIVER_MIN_DISTANCE_CELLS))
+                    continue;
+
+                bestDistance = distance;
+                best = candidate;
+            }
+        }
+
+        return best;
     }
 
     /// <summary>
@@ -405,6 +737,11 @@ internal sealed class LandscapeGenerator(WorldSettings settings)
         return best;
     }
 
+    /// <summary>
+    /// Лес: крупные плотные пятна неправильной формы. Пятно — не круг, а несколько
+    /// перекрывающихся кругов-лепестков, поэтому край получается изрезанным, а деревья
+    /// стоят кучно (см. <see cref="BuildClusterLobes"/>).
+    /// </summary>
     private List<LandscapeItem> CreateForest(int treesCount)
     {
         var items = new List<LandscapeItem>();
@@ -412,55 +749,241 @@ internal sealed class LandscapeGenerator(WorldSettings settings)
         if (treesCount <= 0)
             return items;
 
-        // число кластеров растёт вместе с числом деревьев: плотность леса на любой карте одна.
-        // Потолка больше нет (раньше было 1…14 кластеров): на большой карте из-за него
-        // тысячи деревьев пытались влезть в 14 пятен и почти все не находили места
-        var clusters = Math.Max(1, treesCount / TREES_PER_CLUSTER);
-        var perCluster = treesCount / clusters;
+        // Бюджет тратим весь: пятна создаём, пока в них есть смысл и пока они влезают.
+        // Раньше пятен было ровно treesCount / TREES_PER_CLUSTER, и если двум из трёх
+        // не нашлось свободного места, две трети деревьев просто пропадали.
+        var remaining = treesCount;
+        var failed = 0;
 
-        for (int cluster = 0; cluster < clusters; ++cluster)
+        while (remaining > 0 && failed < CLUSTER_FAILURES_MAX)
         {
-            // плотный «лес»: радиус кластера — всего несколько диаметров дерева
-            var radius = RandCells(FOREST_CLUSTER_RADIUS_MIN_CELLS, FOREST_CLUSTER_RADIUS_MAX_CELLS);
-            var center = RandomFreeCenter(radius);
+            // на маленькой карте пятно радиусом 90 м — это весь мир, поэтому ограничитель
+            var radius = Math.Min(
+                RandCells(FOREST_CLUSTER_RADIUS_MIN_CELLS, FOREST_CLUSTER_RADIUS_MAX_CELLS),
+                FOREST_CLUSTER_MAX_MAP_SHARE);
 
-            if (center.IsInvalid())
-                continue;
+            var shape = FindClusterShape(radius);
 
-            var count = perCluster + (cluster < treesCount % clusters ? 1 : 0);
-
-            for (int i = 0; i < count; ++i)
+            if (shape.Length == 0)
             {
-                var tree = TryCreateTree(center, radius);
-
-                if (tree is not null)
-                    items.Add(tree.Value);
+                ++failed;   // вокруг некуда расти: не стоит искать вечно
+                continue;
             }
+
+            var before = items.Count;
+            var count = Math.Min(remaining, RND.Int(TREES_PER_CLUSTER - 10, TREES_PER_CLUSTER + 12));
+
+            FillCluster(items, shape, shape[0].Center, count);
+
+            var placed = items.Count - before;
+
+            if (placed == 0)
+            {
+                ++failed;
+                continue;
+            }
+
+            remaining -= placed;
+            failed = 0;
         }
 
         return items;
     }
 
-    private LandscapeItem? TryCreateTree(Point center, double radius)
+    /// <summary>
+    /// Найти место под пятно: случайный центр, вокруг которого достаточно свободной земли.
+    /// Проверяем не «свободный квадрат 2r» (на карте 200 м с большим озером такого квадрата
+    /// просто нет), а долю свободных точек внутри самой формы пятна.
+    /// </summary>
+    private Lobe[] FindClusterShape(double radius)
     {
-        for (int attempt = 0; attempt < 24; ++attempt)
+        for (int attempt = 0; attempt < CLUSTER_PLACEMENT_ATTEMPTS; ++attempt)
         {
-            var angle = RND.Double(0, Math.PI * 2);
-            var distance = radius * Math.Sqrt(RND.Double());
-            var pos = center + new Point(Math.Cos(angle) * distance, Math.Sin(angle) * distance);
+            var center = new Point(RND.Double(0, 1), RND.Double(0, 1));
 
-            var size = RandCells(TREE_SIZE_MIN_CELLS, TREE_SIZE_MAX_CELLS);
-            var rect = new Rect(pos, new Size(size, size));
-
-            if (!IsInsideMap(rect) || _taken.Overlaps(rect))
+            if (!IsInsideMap(new Rect(center, new Size(0, 0))))
                 continue;
 
-            _taken.Add(rect);
-            return new LandscapeItem(ObstacleKind.Forest, [rect], pos);
+            var shape = BuildClusterLobes(center, radius);
+
+            if (FreeFraction(shape) >= CLUSTER_MIN_FREE_SHARE)
+                return shape;
+        }
+
+        return [];
+    }
+
+    /// <summary>
+    /// Доля свободных точек внутри формы пятна: сколько из случайных точек принимает дерево.
+    /// Нужно, чтобы не брать место, где добрая половина площади — вода или уже занятое.
+    /// </summary>
+    private double FreeFraction(Lobe[] shape)
+    {
+        var size = C(TREE_SIZE_MIN_CELLS);
+        var free = 0;
+
+        for (int i = 0; i < CLUSTER_SAMPLES; ++i)
+        {
+            var rect = new Rect(RandomPointIn(shape), new Size(size, size));
+
+            if (IsInsideMap(rect) && !_taken.Overlaps(rect))
+                ++free;
+        }
+
+        return free / (double)CLUSTER_SAMPLES;
+    }
+
+    /// <summary>
+    /// Форма пятна: основной круг и 2–4 лепестка сбоку, каждый со своим радиусом и
+    /// смещением. Лепестки идут по кругу и перекрываются с основным — получается одна
+    /// роща с неровным краем, а не хоровод отдельных кучек.
+    /// </summary>
+    private static Lobe[] BuildClusterLobes(Point center, double radius)
+    {
+        var lobes = new List<Lobe> { new(center, radius) };
+        var count = RND.Int(CLUSTER_LOBES_MIN, CLUSTER_LOBES_MAX + 1);
+
+        // лепестки идут по кругу со сдвигом: без сдвига все они липли бы в одну сторону
+        var phase = RND.Double(0, Math.PI * 2);
+        var step = Math.PI * 2 / count;
+
+        for (int i = 0; i < count; ++i)
+        {
+            var angle = phase + step * i + RND.Double(-step * 0.3, step * 0.3);
+            var distance = radius * RND.Double(0.35, 0.75);
+            var lobeRadius = radius * RND.Double(0.40, 0.70);
+
+            lobes.Add(new Lobe(
+                center + new Point(Math.Cos(angle) * distance, Math.Sin(angle) * distance),
+                lobeRadius));
+        }
+
+        return [.. lobes];
+    }
+
+    /// <summary>
+    /// Заполнить пятно деревьями. Первое дерево — у центра пятна, каждое следующее —
+    /// вплотную к уже посаженному (случайный сосед, случайное направление, расстояние
+    /// «крона к кроне»). Так роща растёт плотной и без дырок: новое дерево просто некуда
+    /// поставить там, где места нет. Старый способ (точки равномерно по кругу) давал
+    /// редкие деревья с пустыми прогалинами между ними.
+    /// </summary>
+    private void FillCluster(List<LandscapeItem> items, Lobe[] shape, Point center, int count)
+    {
+        var placed = new List<(Point Pos, double Size)>();
+
+        var seed = TryPlaceTree(shape, center, RandCells(TREE_SIZE_MIN_CELLS, TREE_SIZE_MAX_CELLS))
+            ?? TryGrowTree(shape, placed);
+
+        if (seed is null)
+            return;   // в центре пятна места нет — всё пятно пропускаем
+
+        items.Add(seed.Value);
+        placed.Add((seed.Value.Bounds.Center, seed.Value.Bounds.Width));
+
+        for (int i = 1; i < count; ++i)
+        {
+            var tree = TryGrowTree(shape, placed);
+
+            if (tree is null)
+                continue;
+
+            items.Add(tree.Value);
+            placed.Add((tree.Value.Bounds.Center, tree.Value.Bounds.Width));
+        }
+    }
+
+    /// <summary>
+    /// Очередное дерево рощи: чаще всего — вплотную к уже посаженному, иногда — в случайной
+    /// точке пятна: иначе роща росла бы только от первых стволов и расползалась бы в одну
+    /// сторону. Дерево обязано остаться внутри формы пятна.
+    /// </summary>
+    private LandscapeItem? TryGrowTree(Lobe[] shape, List<(Point Pos, double Size)> placed)
+    {
+        for (int attempt = 0; attempt < TREE_ATTEMPTS; ++attempt)
+        {
+            var size = RandCells(TREE_SIZE_MIN_CELLS, TREE_SIZE_MAX_CELLS);
+            Point pos;
+
+            if (placed.Count == 0 || attempt % 5 == 4)
+            {
+                pos = RandomPointIn(shape);
+            }
+            else
+            {
+                var (parent, parentSize) = placed[RND.Int(placed.Count)];
+                var angle = RND.Double(0, Math.PI * 2);
+                var distance = (parentSize + size) / 2 * RND.Double(1.02, 1.7);
+
+                pos = parent + new Point(Math.Cos(angle) * distance, Math.Sin(angle) * distance);
+
+                if (!Contains(shape, pos))
+                    continue;   // сосед оказался за краем пятна — пробуем другого
+            }
+
+            if (TryPlaceTree(shape, pos, size) is { } tree)
+                return tree;
         }
 
         return null;
     }
+
+    /// <summary>Поставить дерево в точке, если оно там помещается (внутри пятна, на карте, не на занятом).</summary>
+    private LandscapeItem? TryPlaceTree(Lobe[] shape, Point pos, double size)
+    {
+        if (!Contains(shape, pos))
+            return null;
+
+        var rect = new Rect(pos, new Size(size, size));
+
+        if (!IsInsideMap(rect) || _taken.Overlaps(rect))
+            return null;
+
+        _taken.Add(rect);
+        return new LandscapeItem(ObstacleKind.Forest, [rect], pos);
+    }
+
+    /// <summary>Точка внутри формы пятна: лепесток выбирается по площади, точка — равномерно по кругу.</summary>
+    private static Point RandomPointIn(Lobe[] shape)
+    {
+        var total = 0.0;
+
+        foreach (var lobe in shape)
+            total += lobe.Radius * lobe.Radius;
+
+        var pick = RND.Double(0, total);
+        var chosen = shape[^1];
+
+        foreach (var lobe in shape)
+        {
+            pick -= lobe.Radius * lobe.Radius;
+
+            if (pick > 0)
+                continue;
+
+            chosen = lobe;
+            break;
+        }
+
+        var angle = RND.Double(0, Math.PI * 2);
+        var distance = chosen.Radius * Math.Sqrt(RND.Double());
+
+        return chosen.Center + new Point(Math.Cos(angle) * distance, Math.Sin(angle) * distance);
+    }
+
+    private static bool Contains(Lobe[] shape, Point point)
+    {
+        foreach (var lobe in shape)
+        {
+            if ((point - lobe.Center).Length <= lobe.Radius)
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Круг, из которых собирается форма пятна леса.</summary>
+    private readonly record struct Lobe(Point Center, double Radius);
 
     private List<LandscapeItem> CreateRocks(int count)
     {
@@ -506,28 +1029,6 @@ internal sealed class LandscapeGenerator(WorldSettings settings)
             2 => new Point(offset, 0.001),
             _ => new Point(offset, 0.999),
         };
-    }
-
-    private Point RandomFreeCenter(double radius)
-    {
-        var margin = C(MAP_MARGIN_CELLS);
-
-        for (int attempt = 0; attempt < 30; ++attempt)
-        {
-            if (radius * 2 + margin * 2 >= 1)
-                return Point.INVALID;
-
-            var pos = new Point(
-                RND.Double(margin + radius, 1 - margin - radius),
-                RND.Double(margin + radius, 1 - margin - radius));
-
-            var area = new Rect(pos, new Size(radius * 2, radius * 2));
-
-            if (!_taken.Overlaps(area))
-                return pos;
-        }
-
-        return Point.INVALID;
     }
 
     /// <summary>Прижать плиту к карте: русло реки начинается ровно на краю.</summary>
