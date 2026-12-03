@@ -51,6 +51,31 @@ public abstract class Renderer
     protected Point RenderScale = new Point(1.0, 1.0);
     protected virtual bool DrawPaths { get; private set; } = true;
 
+    // --- тинт дня и ночи ----------------------------------------------------
+
+    /// <summary>Цвет дневного тинта: тёплый жёлтый.</summary>
+    private static readonly SKColor DayTintColor = new(255, 214, 102);
+
+    /// <summary>Цвет ночного тинта: холодный синий.</summary>
+    private static readonly SKColor NightTintColor = new(64, 110, 255);
+
+    /// <summary>
+    /// Плотность тинта в полдень и в полночь (в альфе, 0…255). Днём плёнка лёгкая,
+    /// но заметная: воды становится меньше, а трава и земля теплеют; ночью — синяя
+    /// и плотная, чтобы карта читалась как «сейчас темно».
+    /// </summary>
+    private const byte DayTintAlpha = 55;
+    private const byte NightTintAlpha = 110;
+
+    private readonly SKPaint _dayTint = new();
+    private readonly SKPaint _nightTint = new();
+
+    /// <summary>
+    /// Тинт дня/ночи поверх карты. Выключается тестами: они сравнивают цвета объектов
+    /// пиксель в пиксель, а жёлтая плёнка поверх карты честно меняет каждый пиксель.
+    /// </summary>
+    public bool ShowDayNight { get; set; } = true;
+
     public int Width { get; }
     public int Height { get; }
 
@@ -158,12 +183,41 @@ public abstract class Renderer
 
         DrawBackground(canvas);
         DrawEntities(selectedObjectId, canvas);
+        DrawDayNightTint(canvas);
 
         DrawInternal(canvas);
 
         AfterDraw?.Invoke();
 
         AccountFrame();
+    }
+
+    /// <summary>
+    /// Наложить тинт суток: днём — жёлтый, ночью — синий, в сумерках — смесь обоих.
+    /// Накладывается поверх всего, что нарисовано, поэтому карта действительно
+    /// «желтеет» днём и «синеет» ночью, а не только часы в панели.
+    /// </summary>
+    private void DrawDayNightTint(SKCanvas canvas)
+    {
+        if (!ShowDayNight)
+            return;
+
+        var daylight = Math.Clamp(_snapshot.Daylight, 0, 1);
+        var night = 1 - daylight;
+
+        var rect = new SKRect(0, 0, Width, Height);
+
+        if (night > 0.01)
+        {
+            _nightTint.Color = NightTintColor.WithAlpha((byte)Math.Round(NightTintAlpha * night));
+            canvas.DrawRect(rect, _nightTint);
+        }
+
+        if (daylight > 0.01)
+        {
+            _dayTint.Color = DayTintColor.WithAlpha((byte)Math.Round(DayTintAlpha * daylight));
+            canvas.DrawRect(rect, _dayTint);
+        }
     }
 
     /// <summary>Учесть кадр: раз в секунду обновляем «кадров/с» и цену кадра.</summary>

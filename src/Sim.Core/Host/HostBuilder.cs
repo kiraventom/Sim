@@ -66,7 +66,17 @@ public class HostBuilder
         if (args.Contains("--current"))
             current = true;
 
-        _settings = new WorldSettings(humans, obstacles, width, height, current);
+        // --hour 2 — начать мир в два часа ночи: так смотрят ночной тинт и сон жителей,
+        // не ускоряя мир на полсуток
+        var hour = _settings.StartHour;
+
+        for (int i = 0; i < args.Length - 1; i++)
+        {
+            if (args[i] == "--hour" && double.TryParse(args[i + 1], out var h))
+                hour = Math.Clamp(h, 0, 24);
+        }
+
+        _settings = new WorldSettings(humans, obstacles, width, height, current, StartHour: hour);
         return this;
     }
 

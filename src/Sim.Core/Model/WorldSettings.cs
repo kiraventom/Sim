@@ -39,7 +39,8 @@ public record WorldSettings(
     int MapWidth = 2000,
     int MapHeight = 2000,
     bool RiverCurrent = false,
-    bool Houses = true)
+    bool Houses = true,
+    double StartHour = DayNight.START_HOUR)
 {
     /// <summary>Размер эталонного мира: в нём числа объектов в коде выглядят «как есть», в клетках.</summary>
     public const int NOMINAL_SIZE = 1000;
@@ -61,6 +62,12 @@ public record WorldSettings(
 
     /// <summary>Метры в секунду → шаг за тик в координатах карты.</summary>
     public double CellsPerTick(double metersPerSecond) => Cells(Meters(metersPerSecond) * SecondsPerTick);
+
+    /// <summary>Расстояние в долях карты → метры. Нужно там, где правило задано в метрах ("дом в 30 м").</summary>
+    public double MetersOf(double mapDistance) => mapDistance * Math.Max(1, MapWidth) * CELL_METERS;
+
+    /// <summary>Сколько метров в одном шаге по карте (доля = 1.0).</summary>
+    public double MapWidthMeters => Math.Max(1, MapWidth) * CELL_METERS;
 
     /// <summary>Размер объекта в клетках → размер в координатах карты (обе стороны одинаковы).</summary>
     public double Cells(double cells) => cells / Math.Max(1, MapWidth);

@@ -61,6 +61,10 @@ internal class EntityBuilder
     {
         snapshot.Clear();
 
+        // время суток — до проверки готовности: тинт дня/ночи нужен и в первом кадре
+        snapshot.Daylight = world.Daylight;
+        snapshot.WorldHours = world.HoursOfDay;
+
         if (!WorldReady)
             return snapshot;
 
