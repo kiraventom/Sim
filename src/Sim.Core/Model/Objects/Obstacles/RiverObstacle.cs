@@ -19,8 +19,8 @@ internal sealed class RiverObstacle(int id, IReadOnlyList<Rect> parts, Point flo
     /// <summary>Включён ли снос течением у этой реки.</summary>
     public bool HasCurrent { get; } = settings.RiverCurrent;
 
-    /// <summary>Снос за тик — в клетках, чтобы он был сравним с шагом жителя на любой карте.</summary>
-    private double DriftPerTick { get; } = settings.Cells(TerrainRules.RiverDriftCellsPerTick);
+    /// <summary>Снос за тик: скорость течения в м/с, пересчитанная в шаг за тик.</summary>
+    private double DriftPerTick { get; } = settings.CellsPerTick(TerrainRules.RiverDriftMetersPerSecond);
 
     public override ObstacleKind Kind => ObstacleKind.River;
 

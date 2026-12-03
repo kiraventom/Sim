@@ -218,7 +218,8 @@ public static class Program
         Results.Add("панель деталей:\n" + Indent(details));
 
         Check(details.Contains($"Имя: {human.Name}"), "в панели есть имя выбранного");
-        Check(details.Contains("клеток/с"), "в панели скорость в клетках в секунду");
+        // Скорость показываем по-человечески: линейка теперь метровая (клетка 10 см).
+        Check(details.Contains("м/с"), "в панели скорость в м/с");
         Check(details.Contains("Сейчас: "), "в панели текущая задача");
         Check(details.Contains("Дальше: "), "в панели следующая задача по плану");
 
@@ -614,7 +615,9 @@ public static class Program
         var human = snapshot.Humans.FirstOrDefault();
         var humanId = human.ObjectId;
 
-        var NominalStep = ProbeSettings.Cells(2.5);   // шаг жителя за тик, в клетках мира
+        // Шаг жителя за тик: он снова в клетках, но сами клетки стали мелкими (10 см),
+        // а скорость — настоящая (0.9–1.8 м/с), то есть 0.15–0.3 клетки за тик. Берём середину.
+        var NominalStep = ProbeSettings.CellsPerTick(1.35);
 
         var from = new Point(0.05, 0.05);
         var to = new Point(0.95, 0.95);
@@ -701,7 +704,8 @@ public static class Program
         Thread.Sleep(150);   // даём позиции устояться после перестановок в проверках выше
         var track = TrackHuman(worldHost, world, terrain, humanId, TimeSpan.FromSeconds(3));
 
-        Results.Add("скорость жителя, клеток/с: " + string.Join(" ", track.Take(40).Select(s => $"{s.Measured:0}")));
+        Results.Add("скорость жителя, клеток/с (1 клетка = 10 см): "
+            + string.Join(" ", track.Take(40).Select(s => $"{s.Measured:0}")));
 
         if (track.Count > 10)
         {
@@ -1053,7 +1057,7 @@ public static class Program
             return;
         }
 
-        var Speed = ProbeSettings.Cells(2.5);
+        var Speed = ProbeSettings.CellsPerTick(1.35);
 
         // Здесь проверяется ГЕОМЕТРИЯ перехода, а не скорость машины: поиск должен
         // достраиваться до цели, иначе на медленном железе приходит частичный маршрут
@@ -1070,7 +1074,7 @@ public static class Program
         var totalSteps = 0;
         var maxUpstream = 0.0;
 
-        while (!reached && plans < 20 && totalSteps < 12000)
+        while (!reached && plans < 20 && totalSteps < 60000)
         {
             profiler.BeginTick();
             var plan = profiler.Plan(position, bank, Speed);
@@ -1107,7 +1111,7 @@ public static class Program
             foreach (var node in Nodes(plan.Path))
                 maxUpstream = Math.Max(maxUpstream, -(node.X - start.X) * flow.X - (node.Y - start.Y) * flow.Y);
 
-            var result = Walk(map, terrain, humanId, plan.Path, Speed, 600);
+            var result = Walk(map, terrain, humanId, plan.Path, Speed, 3000);
             totalSteps += result.Steps;
             position = result.End;
             reached = result.Reached;
@@ -1135,7 +1139,7 @@ public static class Program
         {
             map.TryMove(humanId, start - map[humanId].Pos);
             var naive = Path.FromPoints([start, upstream]);
-            var naiveResult = Walk(map, terrain, humanId, naive, Speed, 300);
+            var naiveResult = Walk(map, terrain, humanId, naive, Speed, 1000);
 
             Check(!naiveResult.Reached, $"прямо против течения не пройти (застрял в {naiveResult.End})");
         }
@@ -1192,7 +1196,7 @@ public static class Program
             // может оборвать третий поиск — и тогда план честно получается другим,
             // хотя геометрия в порядке. Цену тика сторожит --bench.
             profiler.BeginUnlimitedTick();
-            plan = profiler.Plan(start, target, ProbeSettings.Cells(2.5));
+            plan = profiler.Plan(start, target, ProbeSettings.CellsPerTick(1.35));
 
             if (!plan.IsReady && plan.Kind == PathProfileKind.Pending)
                 Thread.Sleep(5);

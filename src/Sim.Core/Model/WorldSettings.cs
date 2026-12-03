@@ -53,6 +53,15 @@ public record WorldSettings(
     /// <summary>Метры → клетки. Через это задаются размеры всех объектов «в клетках».</summary>
     public static double Meters(double meters) => meters / CELL_METERS;
 
+    /// <summary>
+    /// Сколько секунд мира в одном тике: мир идёт в реальном времени, 60 тиков в секунду.
+    /// Нужно там, где скорость задана по-человечески (м/с), а шаг живёт в клетках за тик.
+    /// </summary>
+    public static double SecondsPerTick => 1.0 / World.TICKS_PER_SECOND;
+
+    /// <summary>Метры в секунду → шаг за тик в координатах карты.</summary>
+    public double CellsPerTick(double metersPerSecond) => Cells(Meters(metersPerSecond) * SecondsPerTick);
+
     /// <summary>Размер объекта в клетках → размер в координатах карты (обе стороны одинаковы).</summary>
     public double Cells(double cells) => cells / Math.Max(1, MapWidth);
 
