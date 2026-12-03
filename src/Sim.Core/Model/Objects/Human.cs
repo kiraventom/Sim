@@ -208,7 +208,12 @@ internal class Human : Movable
     /// <summary>Что будет делать следующим шагом.</summary>
     public string NextTaskTitle => Plan.NextTitle;
 
-    /// <summary>Размер жителя в клетках: на любой карте он один и тот же.</summary>
+    /// <summary>
+    /// Размер жителя в клетках: на любой карте он один и тот же. Это и есть эталон
+    /// линейки мира: сверху человек занимает ~0.5 м ширины, то есть 5 клеток по 10 см
+    /// (см. <see cref="WorldSettings.CELL_METERS"/>). От него считаны все остальные размеры:
+    /// камень 0.5–1.5 м (5–15 клеток), дерево 6–10 м (60–100), дом 10 м (100).
+    /// </summary>
     public const double SIZE_CELLS = 5;
 
     /// <summary>

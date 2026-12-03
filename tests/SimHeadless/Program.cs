@@ -49,9 +49,9 @@ public static class Program
     /// <summary>Настройки мира для probe. Жителей можно переопределить через SIM_PROBE_HUMANS.</summary>
     private static readonly WorldSettings ProbeSettings = new(
         HumansCount: int.TryParse(Environment.GetEnvironmentVariable("SIM_PROBE_HUMANS"), out var probeHumans) ? probeHumans : 12,
-        ObstaclesCount: 160,
-        MapWidth: 1000,
-        MapHeight: 1000,
+        ObstaclesCount: MainView.DefaultObstacles,
+        MapWidth: 2000,
+        MapHeight: 2000,
         RiverCurrent: true);   // снос течением проверяем явно: в приложении он по умолчанию выключен
 
     [STAThread]
@@ -165,8 +165,8 @@ public static class Program
         Check(pause is not null && (string)pause.Content == "Пауза", "кнопка называется «Пауза»");
         Check(map?.Source is WriteableBitmap, "карта нарисована");
 
-        Check(mapSize?.Text == "карта 1000×1000 клеток", $"над картой размер: {mapSize?.Text}");
-        Check(worldInfo?.Text?.Contains("Карта: 1000×1000") == true, "в панели мира есть размер карты");
+        Check(mapSize?.Text == "карта 2000×2000 клеток", $"над картой размер: {mapSize?.Text}");
+        Check(worldInfo?.Text?.Contains("Карта: 2000×2000") == true, "в панели мира есть размер карты");
         Check(worldInfo?.Text?.Contains("озёр 1") == true, $"в панели мира состав ландшафта: {OneLine(worldInfo?.Text)}");
         Check(worldInfo?.Text?.Contains("Жителей: 20") == true,
             $"в панели мира число жителей: {OneLine(worldInfo?.Text)}");
@@ -293,12 +293,14 @@ public static class Program
         Check(newWorldPanel.IsVisible, "окно нового мира открылось");
         Check(normalRadio?.IsChecked == true, "в окне по умолчанию выбран «обычный»");
         Check(customSettings?.IsVisible == false, "настройки спрятаны, пока выбран «обычный»");
-        Check((mapSizeBox?.ItemsSource as IEnumerable<string>)?.Count() == 6,
-            "в списке размеров шесть вариантов (500…15000)");
-        Check((mapSizeBox?.ItemsSource as IEnumerable<string>)?.FirstOrDefault() == "500 × 500",
-            "первый вариант — 500 × 500");
-        Check((mapSizeBox?.ItemsSource as IEnumerable<string>)?.LastOrDefault() == "15 000 × 15 000",
-            "последний вариант — 15 000 × 15 000");
+        // Мельче 2000 (200 м) вариантов нет: с настоящими размерами (озеро радиусом 30–55 м,
+        // русло 12–22 м) на 50–100 м от них оставались огрызки.
+        Check((mapSizeBox?.ItemsSource as IEnumerable<string>)?.Count() == 4,
+            "в списке размеров четыре варианта (2000…15000)");
+        Check((mapSizeBox?.ItemsSource as IEnumerable<string>)?.FirstOrDefault() == "2000 × 2000 (200 м)",
+            "первый вариант — 2000 × 2000 (200 м)");
+        Check((mapSizeBox?.ItemsSource as IEnumerable<string>)?.LastOrDefault() == "15 000 × 15 000 (1.5 км)",
+            "последний вариант — 15 000 × 15 000 (1.5 км)");
         Results.Add("размеры: " + string.Join(", ", (mapSizeBox?.ItemsSource as IEnumerable<string>) ?? []));
 
         // 7а. «Обычный» мир без настроек: домов нет, жители гуляют
@@ -306,7 +308,7 @@ public static class Program
         await Task.Delay(2000);
 
         Check(!newWorldPanel.IsVisible, "окно закрылось после «Создать»");
-        Check(mapSize?.Text == "карта 1000×1000 клеток", $"обычный мир: {mapSize?.Text}");
+        Check(mapSize?.Text == "карта 2000×2000 клеток", $"обычный мир: {mapSize?.Text}");
 
         snapshot = new EntitySnapshot();
         view.WorldHostForTests.UpdateSnapshot(snapshot);
@@ -315,7 +317,7 @@ public static class Program
         Check(snapshot.Humans.Count == 20, $"в обычном мире 20 жителей: {snapshot.Humans.Count}");
         Check(snapshot.Obstacles.Count > 0, $"ландшафт в обычном мире есть: {snapshot.Obstacles.Count}");
 
-        // 7б. «Настраиваемый»: 500 × 500, 5 жителей, без препятствий, сид 42.
+        // 7б. «Настраиваемый»: 2000 × 2000, 5 жителей, без препятствий, сид 42.
         // Дома теперь только в настраиваемом мире.
         newWorldButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await Task.Delay(200);
@@ -329,7 +331,7 @@ public static class Program
         Check(Math.Abs((humansBox?.Value ?? 0) - 20) < 0.5m, $"в поле жителей текущее число: {humansBox?.Value}");
         Check(obstaclesBox?.IsChecked == true, "препятствия отмечены — как в текущем мире");
 
-        mapSizeBox.SelectedIndex = 0;   // 500 × 500
+        mapSizeBox.SelectedIndex = 0;   // 2000 × 2000
         humansBox.Value = 5;
         obstaclesBox.IsChecked = false;
         seedBox.Text = "42";
@@ -337,8 +339,8 @@ public static class Program
         createButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await Task.Delay(2000);
 
-        Check(mapSize?.Text == "карта 500×500 клеток", $"новый мир: {mapSize?.Text}");
-        Check(worldInfo?.Text?.Contains("Карта: 500×500") == true, $"в панели мира новый размер: {OneLine(worldInfo?.Text)}");
+        Check(mapSize?.Text == "карта 2000×2000 клеток", $"новый мир: {mapSize?.Text}");
+        Check(worldInfo?.Text?.Contains("Карта: 2000×2000") == true, $"в панели мира новый размер: {OneLine(worldInfo?.Text)}");
         Check(worldInfo?.Text?.Contains("0 объектов") == true, "препятствий в новом мире нет");
         Check(info?.Text == "тапните по объекту на карте", "в новом мире выбор сброшен");
         Check(errorBorder is not null && !errorBorder.IsVisible, "новый мир создался без ошибки");
@@ -352,19 +354,20 @@ public static class Program
         Check(snapshot.Obstacles.Count == 0, "в новом мире нет препятствий");
         Check(snapshot.Buildings.Count == snapshot.Humans.Count, "в настраиваемом мире у каждого жителя дом");
 
-        // Размер мира теперь настоящий: дом — 30 клеток, житель — 5, на любой карте.
+        // Размер мира теперь настоящий: дом — 10 м (100 клеток), житель — 0.5 м (5 клеток),
+        // на любой карте; клетка — 10 см.
         var houseCells = snapshot.Buildings.Select(b => b.Rect.Width).Distinct().ToList();
-        Results.Add($"размеры в мире 500: дома {string.Join(",", houseCells)} клеток, "
+        Results.Add($"размеры в мире 2000: дома {string.Join(",", houseCells)} клеток, "
             + $"жители {string.Join(",", snapshot.Humans.Select(h => h.Rect.Width).Distinct())} клеток");
-        Check(houseCells.Count == 1 && houseCells[0] == 30, $"дом — 30 клеток: {string.Join(",", houseCells)}");
-        Check(view.WorldHostForTests.WorldSize.Width == 500, "мир именно 500×500 клеток");
+        Check(houseCells.Count == 1 && houseCells[0] == 100, $"дом — 100 клеток (10 м): {string.Join(",", houseCells)}");
+        Check(view.WorldHostForTests.WorldSize.Width == 2000, "мир именно 2000×2000 клеток");
 
         // 7в. Ещё один новый мир — с препятствиями и сидом. Это ровно тот случай, на который
         // жаловались: после «Создать» в мире не оказывалось жителей.
         newWorldButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await Task.Delay(200);
 
-        mapSizeBox.SelectedIndex = 1;   // 1000 × 1000
+        mapSizeBox.SelectedIndex = 1;   // 5000 × 5000
         humansBox.Value = 20;
         obstaclesBox.IsChecked = true;
         seedBox.Text = "7";
@@ -383,13 +386,13 @@ public static class Program
         Check(worldInfo?.Text?.Contains("Жителей: 20") == true, "панель мира показывает 20 жителей");
         Check(snapshot.Buildings.Count == 20, $"в настраиваемом мире 20 домов: {snapshot.Buildings.Count}");
 
-        // 7г. Мир 500×500 с одним жителем и без препятствий. Проверяем не только «житель есть»,
+        // 7г. Мир 2000×2000 с одним жителем и без препятствий. Проверяем не только «житель есть»,
         // но и что он нарисован в масштабе ЭТОГО мира, и что тап по нарисованному месту
         // его выбирает. Раньше после смены мира карта рисовалась в масштабе предыдущего.
         newWorldButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await Task.Delay(200);
 
-        mapSizeBox.SelectedIndex = 0;   // 500 × 500
+        mapSizeBox.SelectedIndex = 0;   // 2000 × 2000
         humansBox.Value = 1;
         obstaclesBox.IsChecked = false;
         seedBox.Text = "3";
@@ -418,7 +421,7 @@ public static class Program
             + $"(ожидалось {expectedHouse:0.0}), житель {humanW}x{humanH} px (ожидалось {expectedHuman:0.0}), "
             + $"битмап {mapPixels}");
 
-        Check(worldSide == 500, $"мир 500×500: {worldSide}");
+        Check(worldSide == 2000, $"мир 2000×2000: {worldSide}");
         Check(snapshot.Humans.Count == 1, $"в мире один житель: {snapshot.Humans.Count}");
         Check(Math.Abs(houseW - expectedHouse) <= 2, "дом нарисован в масштабе нового мира");
         Check(Math.Abs(humanW - expectedHuman) <= 2, "житель нарисован в масштабе нового мира");
@@ -508,21 +511,28 @@ public static class Program
     /// </summary>
     private static void CheckWorldScale()
     {
-        var half = new WorldSettings(MapWidth: 500, MapHeight: 500, ObstaclesCount: 160);
-        var big = new WorldSettings(MapWidth: 15000, MapHeight: 15000, ObstaclesCount: 160);
-        var nominal = new WorldSettings(MapWidth: 1000, MapHeight: 1000, ObstaclesCount: 160);
+        var small = new WorldSettings(MapWidth: 2000, MapHeight: 2000, ObstaclesCount: MainView.DefaultObstacles);
+        var big = new WorldSettings(MapWidth: 15000, MapHeight: 15000, ObstaclesCount: MainView.DefaultObstacles);
+        var nominal = new WorldSettings(MapWidth: 1000, MapHeight: 1000, ObstaclesCount: MainView.DefaultObstacles);
 
-        Check(Math.Abs(nominal.Cells(Sim.Model.Objects.Buildings.House.SIZE_CELLS) - 0.03) < 1e-12,
-            $"1000×1000: дом 30 клеток — 3% карты ({nominal.Cells(30):0.000})");
-        Check(Math.Abs(half.Cells(30) - 0.06) < 1e-12, $"500×500: тот же дом — уже 6% карты ({half.Cells(30):0.000})");
-        Check(Math.Abs(big.Cells(30) - 0.002) < 1e-12, $"15000×15000: тот же дом — 0.2% карты ({big.Cells(30):0.0000})");
-        Check(Math.Abs(nominal.Cells(Sim.Model.Objects.Human.SIZE_CELLS) - 0.005) < 1e-12,
-            $"житель — 5 клеток ({nominal.Cells(5):0.0000} карты на 1000)");
+        // Линейка одна на всё: клетка 10 см (человек сверху 0.5 м = 5 клеток), остальное
+        // задано в метрах. Эта проверка сторожит согласованность размеров, а не числа.
+        var house = Sim.Model.Objects.Buildings.House.SIZE_CELLS * WorldSettings.CELL_METERS;
+        var human = Sim.Model.Objects.Human.SIZE_CELLS * WorldSettings.CELL_METERS;
+
+        Check(Math.Abs(human - 0.5) < 1e-12, $"житель — 0.5 м в плане ({human:0.00} м, 5 клеток)");
+        Check(Math.Abs(house - 10) < 1e-12, $"дом — 10 × 10 м ({house:0.0} м, 100 клеток)");
+        Check(house / human > 15 && house / human < 25, $"дом больше жителя в {house / human:0} раз — как в жизни (20)");
+
+        Check(Math.Abs(small.Cells(Sim.Model.Objects.Buildings.House.SIZE_CELLS) - 0.05) < 1e-12,
+            $"2000×2000: дом 100 клеток — 5% карты ({small.Cells(100):0.000})");
+        Check(Math.Abs(nominal.Cells(100) - 0.1) < 1e-12, $"1000×1000: тот же дом — уже 10% карты ({nominal.Cells(100):0.000})");
+        Check(Math.Abs(big.Cells(100) - 0.0066) < 1e-3, $"15000×15000: тот же дом — 0.7% карты ({big.Cells(100):0.0000})");
 
         // плотность препятствий та же, что на эталонной 1000×1000
-        Check(nominal.ObstaclesBudget == 160, $"бюджет препятствий на 1000: {nominal.ObstaclesBudget}");
-        Check(half.ObstaclesBudget == 40, $"бюджет препятствий на 500 — вчетверо меньше: {half.ObstaclesBudget}");
-        Check(big.ObstaclesBudget == 36000, $"бюджет препятствий на 15000 — в 225 раз больше: {big.ObstaclesBudget}");
+        Check(nominal.ObstaclesBudget == MainView.DefaultObstacles, $"бюджет препятствий на 1000: {nominal.ObstaclesBudget}");
+        Check(small.ObstaclesBudget == MainView.DefaultObstacles * 4, $"бюджет препятствий на 2000 — вчетверо больше: {small.ObstaclesBudget}");
+        Check(big.ObstaclesBudget == MainView.DefaultObstacles * 225, $"бюджет препятствий на 15000 — в 225 раз больше: {big.ObstaclesBudget}");
     }
 
     /// <summary>
@@ -604,13 +614,15 @@ public static class Program
         var human = snapshot.Humans.FirstOrDefault();
         var humanId = human.ObjectId;
 
-        const double NominalStep = 0.0025;   // шаг жителя за тик, доля карты
+        var NominalStep = ProbeSettings.Cells(2.5);   // шаг жителя за тик, в клетках мира
 
         var from = new Point(0.05, 0.05);
         var to = new Point(0.95, 0.95);
 
         // если цель видно по обычной земле, никакой поиск не нужен — план обязан быть Green
         var directClear = finder.IsDirectLineClear(from, to);
+
+        var referenceBudget = finder.SearchBudgetMilliseconds;
 
         var hasGreen = false;
         var hasPenalized = false;
@@ -624,21 +636,25 @@ public static class Program
         }
         else
         {
+            // Эталонные поиски — тоже без бюджета (см. ниже): на обрезке правило врёт.
+            finder.SearchBudgetMilliseconds = 5000;
+
             hasGreen = TryFindRetry(finder, from, to, terrain, PathOptions.Green, NominalStep, out greenTime);
             hasPenalized = TryFindRetry(finder, from, to, terrain, PathOptions.Penalized, NominalStep, out penalizedTime);
         }
 
-        var profile = PathProfile.None;
+        // Без бюджета проверяем и сам план: шаг жителя фиксирован (2.5 клетки = 25 см),
+        // на мире 2000 узлов вчетверо больше, чем на 1000, и поиск через всю карту
+        // (180 м наискосок) в 30 мс тика не влезает. Тогда мерили бы обрыв по времени,
+        // а не правило «вдвое» — тем более что обрезанный «чистый» маршрут выходит короче
+        // прямой и правило врёт. Оба потолка (поиск 20 мс и тик 30 мс) снимаем;
+        // что план укладывается в тик — сторожит --bench.
+        finder.SearchBudgetMilliseconds = 5000;
 
-        // в живом мире план может откладываться на следующие тики — повторяем так же
-        for (int attempt = 0; attempt < 12 && !profile.IsReady; ++attempt)
-        {
-            profiler.BeginTick();
-            profile = profiler.Plan(from, to, NominalStep);
+        profiler.BeginUnlimitedTick();
+        var profile = profiler.Plan(from, to, NominalStep);
 
-            if (!profile.IsReady && profile.Kind == PathProfileKind.Pending)
-                Thread.Sleep(5);
-        }
+        finder.SearchBudgetMilliseconds = referenceBudget;
 
         var chosenTime = profile.IsReady
             ? finder.PathTime(Nodes(profile.Path).ToList(), terrain, profile.Kind == PathProfileKind.DriftAware ? PathOptions.DriftAware : profile.Kind == PathProfileKind.Green ? PathOptions.Green : PathOptions.Penalized, NominalStep)
@@ -996,7 +1012,12 @@ public static class Program
         var flow = drift.Normalize();
         var across = new Point(-flow.Y, flow.X);
 
-        // ищем точку в воде, от которой есть проходимый берег по другую сторону русла
+        // ищем точку в воде, от которой есть проходимый берег по другую сторону русла.
+        // Отступ — в ширинах русла, а не в долях карты: после того как русло стало
+        // 12–22 м, «5% карты» (100 клеток на 2000) оказались внутри самой воды
+        var channel = river.Parts.Max(p => p.Size.Width);
+        var bankDistance = channel * 1.5;
+
         Point start = Point.INVALID;
         var bank = Point.INVALID;
 
@@ -1009,7 +1030,7 @@ public static class Program
 
             foreach (var sign in new[] { 1.0, -1.0 })
             {
-                var candidateBank = candidateStart + across * (0.05 * sign);
+                var candidateBank = candidateStart + across * (bankDistance * sign);
 
                 if (!IsInside(candidateBank, 0.05) || !terrain.IsPassable(candidateBank))
                     continue;
@@ -1032,7 +1053,7 @@ public static class Program
             return;
         }
 
-        const double Speed = 0.0025;
+        var Speed = ProbeSettings.Cells(2.5);
 
         // Здесь проверяется ГЕОМЕТРИЯ перехода, а не скорость машины: поиск должен
         // достраиваться до цели, иначе на медленном железе приходит частичный маршрут
@@ -1096,12 +1117,13 @@ public static class Program
 
         Check(reached, $"житель перешёл реку по планам ({plans} планов, {totalSteps} шагов, финиш {position})");
 
-        // Порог 0.03 карты (30 клеток) вместо 0.02: сама проверка — про то, что план не
-        // идёт вверх по руслу, а его сторожит косинус мокрого сегмента (выше) и отдельная
-        // проверка «с берега на берег». У берега русло извилистое, и короткий переход
-        // поперёк может честно закончиться до 30 клеток выше по течению; после того как
-        // сегменты русла стали ложиться вплотную (2026-12-02), сид 3 даёт 25 клеток.
-        Check(maxUpstream < 0.03, $"план не тянет вверх по течению (максимум {maxUpstream:0.000} карты)");
+        // Порог — не «доля карты», а само русло: у берега оно извилистое, и короткий
+        // переход поперёк может честно закончиться на полторы ширины выше по течению.
+        // Раньше это были 30 клеток = 0.03 карты на 1000; после перехода на метры
+        // (русло 120–220 клеток) такой порог стал бы вчетверо строже нужного.
+        Check(maxUpstream < bankDistance,
+            $"план не тянет вверх по течению (максимум {maxUpstream * ProbeSettings.MapWidth:0} клеток, "
+            + $"ширина русла {channel * ProbeSettings.MapWidth:0})");
 
         // --- переход с берега на берег: тут план обязан дать перпендикуляр ---
         CheckRiverCrossingFromBank(profiler, terrain, river, flow, across);
@@ -1170,7 +1192,7 @@ public static class Program
             // может оборвать третий поиск — и тогда план честно получается другим,
             // хотя геометрия в порядке. Цену тика сторожит --bench.
             profiler.BeginUnlimitedTick();
-            plan = profiler.Plan(start, target, 0.0025);
+            plan = profiler.Plan(start, target, ProbeSettings.Cells(2.5));
 
             if (!plan.IsReady && plan.Kind == PathProfileKind.Pending)
                 Thread.Sleep(5);

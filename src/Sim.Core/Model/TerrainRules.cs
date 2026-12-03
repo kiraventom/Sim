@@ -16,20 +16,20 @@ internal static class TerrainRules
     public const double LakeShoreBandRatio = 0.05;
 
     /// <summary>
-    /// Ограничители полосы берега **в клетках**: уже 4 клеток — это не берег, а нитка,
-    /// шире 20 — уже не мелководье. В клетках, а не долях карты, потому что карта теперь
-    /// бывает от 500 до 15000 клеток: «0.4% карты» на 15000 — это 60 клеток, то есть втрое
-    /// шире самого дома.
+    /// Ограничители полосы берега **в клетках**: уже 1 м — это не берег, а нитка,
+    /// шире 4 м — уже не мелководье, а половина озера. В клетках (1 клетка = 10 см,
+    /// см. <see cref="WorldSettings.CELL_METERS"/>), а не долях карты: «5% карты»
+    /// на 15000 — это 75 м берега, впятеро шире дома.
     /// </summary>
-    public const double LakeShoreBandMinCells = 4;
-    public const double LakeShoreBandMaxCells = 20;
+    public static readonly double LakeShoreBandMinCells = WorldSettings.Meters(1);
+    public static readonly double LakeShoreBandMaxCells = WorldSettings.Meters(4);
 
     /// <summary>Снос течением за тик, в клетках (сравнимо с шагом жителя 1.5–3 клетки).</summary>
     public const double RiverDriftCellsPerTick = 1.5;
 
     /// <summary>
-    /// Зазор вокруг непроходимого, который поиск старается не задевать. В клетках:
-    /// житель шириной 5 клеток — это половина радиуса 3, плюс запас.
+    /// Зазор вокруг непроходимого, который поиск старается не задевать: 0.6 м — чуть больше
+    /// ширины жителя (0.5 м, или 5 клеток по 10 см).
     /// </summary>
     public const double ClearanceCells = 6;
 
