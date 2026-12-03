@@ -23,6 +23,8 @@ internal class ObjectInfoBuilder(Map map, WorldSettings settings)
                 h.Speed * settings.MapWidth * World.TICKS_PER_SECOND * WorldSettings.CELL_METERS,
                 h.CurrentTaskTitle,
                 h.NextTaskTitle,
+                h.Thirst,
+                h.Fatigue,
                 h.Path?.Start.ToEntityPoint(settings) ?? PointI.INVALID,
                 h.Path?.End.ToEntityPoint(settings) ?? PointI.INVALID).Text,
             _ => new DefaultInfo(obj.Id).Text,

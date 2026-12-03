@@ -71,7 +71,7 @@ public static class Program
             return Bench.Run(args.Contains("--big"), IntOption(args, "--size", 1000), IntOption(args, "--obstacles", 160));
 
         if (args.Contains("--live"))
-            return Bench.RunLive(args.Contains("--big"), IntOption(args, "--size", 1000), IntOption(args, "--obstacles", 160));
+            return Bench.RunLive(args.Contains("--big"), IntOption(args, "--size", 1000), IntOption(args, "--obstacles", 160), SpeedOption(args));
 
         if (args.Contains("--stuck"))
             return Stuck.Run(
@@ -127,6 +127,18 @@ public static class Program
         return seed is not null && int.TryParse(seed["--seed=".Length..], out var value) ? value : 0;
     }
 
+    /// <summary>Темп мира для <c>--live</c>: <c>--speed 1024</c> (по умолчанию 1×).</summary>
+    private static double SpeedOption(string[] args)
+    {
+        var index = Array.IndexOf(args, "--speed");
+
+        return index >= 0 && index + 1 < args.Length
+            && double.TryParse(args[index + 1], System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var speed)
+                ? speed
+                : 1;
+    }
+
     /// <summary>Числовой аргумент вида <c>--name=N</c>; иначе — значение по умолчанию.</summary>
     private static int IntOption(string[] args, string name, int fallback)
     {
@@ -171,6 +183,8 @@ public static class Program
         Check(worldInfo?.Text?.Contains("Жителей: 20") == true,
             $"в панели мира число жителей: {OneLine(worldInfo?.Text)}");
         Check(worldInfo?.Text?.Contains("Течение реки: выкл") == true, "течение реки по умолчанию выключено");
+        Check(worldInfo?.Text?.Contains("Время: ") == true && worldInfo?.Text?.Contains("(день)") == true,
+            $"в панели мира время суток: {OneLine(worldInfo?.Text)}");
         Check(info?.Text == "тапните по объекту на карте", $"до выбора подсказка про тап: {info?.Text}");
 
         CheckMapFit(map, view, "мир №1");
@@ -184,6 +198,8 @@ public static class Program
         Check(startSnapshot.Humans.Count == 20, $"в обычном мире 20 жителей: {startSnapshot.Humans.Count}");
         Check(startSnapshot.Humans.All(h => h.Rect.Width == 5),
             "житель везде 5 клеток: размер не зависит от размера карты");
+        Check(startSnapshot.Daylight > 0.99, $"мир стартует днём: освещённость {startSnapshot.Daylight:0.00}");
+        Check(Math.Abs(startSnapshot.WorldHours - 12) < 0.2, $"время мира на старте — полдень: {startSnapshot.WorldHours:0.00}");
 
         var walker = startSnapshot.Humans.First();
         Check(view.WorldHostForTests.GetInfo(walker.ObjectId).Contains("Сейчас: гуляет"),
@@ -222,6 +238,8 @@ public static class Program
         Check(details.Contains("м/с"), "в панели скорость в м/с");
         Check(details.Contains("Сейчас: "), "в панели текущая задача");
         Check(details.Contains("Дальше: "), "в панели следующая задача по плану");
+        Check(details.Contains("Жажда: "), "в панели жажда жителя");
+        Check(details.Contains("Усталость: "), "в панели усталость жителя");
 
         var afterSelect = HashBitmap(map.Source as WriteableBitmap);
         Check(paused != afterSelect, "на паузе выбор тапом перерисовывает карту");
@@ -297,6 +315,27 @@ public static class Program
         await Task.Delay(100);
         Check(Math.Abs(view.WorldHostForTests.SpeedMultiplier - 1) < 1e-9,
             $"средняя кнопка возвращает 1×: ×{view.WorldHostForTests.SpeedMultiplier:0.##}");
+
+        // 5в. Ускорение до ×1024: десять нажатий «быстрее» от ×1 (шаг — вдвое).
+        for (var i = 0; i < 10; ++i)
+            speedUp.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+        await Task.Delay(150);
+
+        var maxSpeed = view.WorldHostForTests.SpeedMultiplier;
+        Check(Math.Abs(maxSpeed - 1024) < 0.01, $"десять шагов доводят темп до ×1024: ×{maxSpeed:0.##}");
+        Check((string)speedReset.Content == "×1024", $"на кнопке виден ×1024: {speedReset.Content}");
+        Check(worldInfo?.Text?.Contains("Скорость: 1024×") == true,
+            $"в панели мира ×1024: {OneLine(worldInfo?.Text)}");
+
+        speedUp.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(100);
+        Check(Math.Abs(view.WorldHostForTests.SpeedMultiplier - 1024) < 0.01,
+            $"выше ×1024 темп не растёт: ×{view.WorldHostForTests.SpeedMultiplier:0.##}");
+
+        speedReset.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(100);
+        Check(Math.Abs(view.WorldHostForTests.SpeedMultiplier - 1) < 1e-9, "«×1024» возвращается к 1×");
 
         // 5б. Траектории: кнопка убирает маршруты и из снапшота, и с картинки.
         // На паузе снапшот пересобирает поток мира по флагу — поэтому ждём чуть дольше тика.
@@ -479,8 +518,23 @@ public static class Program
         var bitmap = map?.Source as WriteableBitmap;
         var mapPixels = bitmap?.PixelSize.Width ?? 0;
 
+        // Тинт суток честно меняет каждый пиксель карты, а здесь цвета объектов меряются
+        // пиксель в пиксель — на время замера его выключаем (как и траектории, это способ
+        // показа, а не часть мира). Заодно проверяем, что включённый тинт картинку меняет.
+        view.MapRendererForTests.ShowDayNight = false;
+        view.RedrawForTests();
+        await Task.Delay(250);
+
         var (houseW, houseH, _) = MeasureColor(bitmap, 240, 255, 255);   // Azure = дом
         var (humanW, humanH, _) = MeasureColor(bitmap, 144, 238, 144);   // LightGreen = житель
+
+        var noTint = HashBitmap(bitmap);
+
+        view.MapRendererForTests.ShowDayNight = true;
+        view.RedrawForTests();
+        await Task.Delay(250);
+
+        Check(HashBitmap(bitmap) != noTint, "тинт суток меняет картинку");
 
         var onlyHuman = snapshot.Humans.FirstOrDefault();
         var expectedHouse = snapshot.Buildings.FirstOrDefault().Rect.Width * (double)mapPixels / worldSide;
@@ -605,6 +659,231 @@ public static class Program
     }
 
     /// <summary>
+    /// Время суток: ночь 00:00–08:00 (ровно 8 часов сна), день — остальное;
+    /// тинт плавный (сумерки), а не переключается.
+    /// </summary>
+    private static void CheckDayNight()
+    {
+        Check(DayNight.IsNight(0.5 * 3600), "в 00:30 ночь");
+        Check(DayNight.IsNight(7.9 * 3600), "в 07:54 ещё ночь");
+        Check(!DayNight.IsNight(8.1 * 3600), "в 08:06 уже день");
+        Check(!DayNight.IsNight(23.5 * 3600), "в 23:30 день");
+
+        Check(DayNight.Daylight(2 * 3600) < 1e-9, "в 02:00 ночной тинт");
+        Check(Math.Abs(DayNight.Daylight(12 * 3600) - 1) < 1e-9, "в полдень дневной тинт");
+        Check(Math.Abs(DayNight.Daylight(21 * 3600) - 1) < 1e-9, "в 21:00 ровный день");
+        Check(DayNight.Daylight(23 * 3600) is > 0 and < 1, "в 23:00 сумерки");
+
+        var dawn = DayNight.Daylight(8.5 * 3600);
+        var morning = DayNight.Daylight(9.5 * 3600);
+        Check(dawn > 0 && dawn < morning && morning < 1, $"рассвет плавный: {dawn:0.00} → {morning:0.00}");
+
+        var dusk = DayNight.Daylight(23.5 * 3600);
+        Check(dusk > 0 && dusk < 1, $"закат плавный: {dusk:0.00}");
+
+        Check(DayNight.ClockText(14.5 * 3600) == "14:30", $"часы мира: {DayNight.ClockText(14.5 * 3600)}");
+    }
+
+    /// <summary>
+    /// Потребности: скорость накопления и восстановления — по числам, без мира.
+    /// </summary>
+    private static void CheckNeeds()
+    {
+        var thirsty = new Needs();
+        thirsty.Grow(Needs.THIRST_FULL_SECONDS, moving: false, sleeping: false);
+        Check(Math.Abs(thirsty.Thirst - 1) < 1e-9, $"жажда доходит до предела за 6 ч: {thirsty.Thirst:0.000}");
+        Check(thirsty.Fatigue == 0, "стоя усталость не копится");
+
+        var calm = new Needs();
+        calm.Grow(600, moving: true, sleeping: false);
+
+        var tired = new Needs();
+        tired.Set(1, 0);
+        tired.Grow(600, moving: true, sleeping: false);
+
+        Check(calm.Fatigue > 0, $"в ходьбе усталость копится: {calm.Fatigue:0.0000}");
+        Check(tired.Fatigue > calm.Fatigue * 2, $"жажда ускоряет усталость: {calm.Fatigue:0.0000} → {tired.Fatigue:0.0000}");
+
+        var asleep = new Needs();
+        asleep.Set(0.5, 1);
+        asleep.Grow(Needs.SLEEP_SECONDS, moving: false, sleeping: true);
+        asleep.Sleep(Needs.SLEEP_SECONDS);
+        Check(Math.Abs(asleep.Thirst - 0.5) < 1e-9, "во сне жажда не растёт");
+        Check(asleep.Fatigue == 0, "за 8 ч сна усталость уходит в ноль");
+
+        var drink = new Needs();
+        drink.Set(1, 0);
+        drink.Drink(Needs.DRINK_SECONDS);
+        Check(drink.Thirst == 0, "за 30 с у воды жажда уходит в ноль");
+
+        drink.Set(1, 0);
+        drink.Drink(Needs.DRINK_SECONDS / 2);
+        Check(Math.Abs(drink.Thirst - 0.5) < 1e-9, $"жажда падает линейно: {drink.Thirst:0.000}");
+
+        var rest = new Needs();
+        rest.Set(0, 1);
+        rest.Rest(Needs.REST_SECONDS);
+        Check(rest.Fatigue == 0, "за 30 мин отдыха усталость уходит в ноль");
+
+        Check(!Needs.Roll(0, 1), "при нулевой потребности план не прерывается");
+
+        // Шанс прерывания растёт с потребностью круто. Считаем его по формуле, а не
+        // выборкой случайных чисел: выборка потратила бы общий RND, и мир после проверки
+        // сгенерировался бы уже с другим сидом.
+        var high = Needs.InterruptChance(1.0);
+        var half = Needs.InterruptChance(0.5);
+
+        Results.Add($"шанс прервать план за секунду: при жажде 100 % {high:0.0000}, при 50 % {half:0.00000}");
+        Check(high > half * 100, $"шанс прерывания растёт с потребностью: {high:0.0000} против {half:0.00000}");
+        Check(high * World.SECONDS_PER_TICK is > 0.001 and < 0.01,
+            $"при жажде 100 % прерывание — раз в несколько секунд: {1 / high:0.0} с");
+    }
+
+    /// <summary>
+    /// Отдых, вода и сон в деле. Мир на паузе, тики зовём руками: иначе проверки заняли
+    /// бы столько же реального времени, сколько игрового (полчаса отдыха, 8 часов сна).
+    /// </summary>
+    private static void CheckNeedsBehaviour(
+        IHost host, IWorldHost worldHost, World world, Map map, TerrainGrid terrain, int humanId)
+    {
+        worldHost.TogglePause();   // дальше тикаем сами
+        host.Services.GetRequiredService<PathPlanner>().WaitIdle(TimeSpan.FromSeconds(10));
+        Thread.Sleep(100);
+
+        if (world.Objects.GetValueOrDefault(humanId) is not Human human)
+        {
+            Check(false, "житель для проверки потребностей найден");
+            return;
+        }
+
+        // --- дневной отдых ---------------------------------------------------
+        // дом рядом — отдых дома; на дорожку к дому уходит до пары сотен тиков
+        var nearHome = MoveNear(map, terrain, human, map[human.House.Id].Pos);
+        Results.Add($"житель переставлен к дому: {nearHome}");
+
+        world.SetTimeSeconds(12 * 3600);   // полдень
+        human.SetNeeds(0, 1);              // очень устал
+
+        var resting = false;
+
+        for (var tick = 0; tick < 5000 && !resting; ++tick)
+        {
+            world.Tick();
+            resting = human.Activity == HumanActivity.Resting;
+        }
+
+        Check(resting, $"при усталости 100 % житель останавливается отдохнуть (сейчас «{human.CurrentTaskTitle}»)");
+
+        var fatigueAtRest = human.Fatigue;
+
+        for (var tick = 0; tick < 600; ++tick)
+            world.Tick();
+
+        Check(human.Fatigue < fatigueAtRest, $"на отдыхе усталость падает: {fatigueAtRest:0.000} → {human.Fatigue:0.000}");
+
+        // --- водопой ----------------------------------------------------------
+        // ставим жителя к самой воде: пешком через полкарты проверка шла бы минутами
+        var water = world.NearestWaterPoint(map[humanId].Pos);
+        Check(!water.IsInvalid(), "на карте есть вода для водопоя");
+
+        if (!water.IsInvalid())
+            MoveNear(map, terrain, human, water);
+
+        human.SetNeeds(1, 0);   // очень хочет пить
+
+        var wentToWater = false;
+        var drankEnough = false;
+        var backToDay = false;
+
+        for (var tick = 0; tick < 8000; ++tick)
+        {
+            world.Tick();
+
+            var title = human.CurrentTaskTitle;
+            wentToWater |= title is "пьёт воду" or "идёт к воде";
+            drankEnough |= human.Thirst < 0.5;
+            backToDay |= wentToWater && title is "гуляет" or "отдыхает" or "отдыхает дома";
+
+            if (drankEnough && backToDay)
+                break;
+        }
+
+        Check(wentToWater, $"при жажде 100 % житель идёт к воде (сейчас «{human.CurrentTaskTitle}»)");
+        Check(drankEnough, $"у воды жажда падает: {human.Thirst:0.00}");
+        Check(backToDay, $"после водопоя житель возвращается к прерванному делу (сейчас «{human.CurrentTaskTitle}»)");
+
+        // --- сон --------------------------------------------------------------
+        MoveNear(map, terrain, human, map[human.House.Id].Pos);
+
+        world.SetTimeSeconds(30 * 60);   // 00:30 — ночь
+        human.SetNeeds(0, 0.8);
+
+        var asleep = false;
+
+        for (var tick = 0; tick < 5000 && !asleep; ++tick)
+        {
+            world.Tick();
+            asleep = human.Activity == HumanActivity.Sleeping;
+        }
+
+        Check(asleep, $"ночью житель лёг спать (сейчас «{human.CurrentTaskTitle}»)");
+        Check(!human.IsOutside, "домашний житель спит внутри дома");
+
+        var thirstBefore = human.Thirst;
+        var fatigueBefore = human.Fatigue;
+
+        for (var tick = 0; tick < 600; ++tick)
+            world.Tick();
+
+        Check(Math.Abs(human.Thirst - thirstBefore) < 1e-9,
+            $"во сне жажда не растёт: {thirstBefore:0.000} → {human.Thirst:0.000}");
+        Check(human.Fatigue < fatigueBefore - 1e-5,
+            $"во сне усталость падает: {fatigueBefore:0.0000} → {human.Fatigue:0.0000}");
+
+        // --- без дома: спать под деревом --------------------------------------
+        // Проверяем геометрию: куда именно ведёт такой житель. Сам сон — та же задача
+        // SleepTask, что и дома, отличается только местом.
+        var tree = world.NearestTreePoint(map[humanId].Pos);
+
+        Check(!tree.IsInvalid(), "на карте есть дерево, под которым можно спать без дома");
+        Check(terrain.IsPassable(tree), "под деревом можно стоять (крона проходима)");
+        Check(terrain.SpeedFactorAt(tree) is > 0 and <= TerrainRules.ForestSpeedFactor,
+            $"точка сна — именно в лесу: {terrain.SpeedFactorAt(tree):0.00}");
+    }
+
+    /// <summary>
+    /// Переставить жителя вплотную к точке (дому, воде). Кольца идут с шагом 25 см:
+    /// <see cref="Map.TryMove"/> сам отказывается, если место занято, и ничего не сдвигает.
+    /// </summary>
+    private static bool MoveNear(Map map, TerrainGrid terrain, Human human, Point target)
+    {
+        var step = ProbeSettings.Cells(WorldSettings.Meters(0.25));
+
+        for (var ring = 1; ring <= 80; ++ring)
+        {
+            for (var i = 0; i < 16; ++i)
+            {
+                var angle = 2 * Math.PI * i / 16;
+                var candidate = new Point(
+                    target.X + Math.Cos(angle) * step * ring,
+                    target.Y + Math.Sin(angle) * step * ring);
+
+                if (!candidate.IsOnMap() || !terrain.IsPassable(candidate))
+                    continue;
+
+                if (!map.TryMove(human.Id, candidate - map[human.Id].Pos))
+                    continue;
+
+                // перенос — не шаг: старый маршрут вёл из прежней точки, его надо бросить
+                human.ResetPath();
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Доля карты под водой озера. Считаем по сетке 64×64 и по UNION плит: сумма площадей
     /// врёт (плиты клипаются друг с другом), а габарит — тем более (в его углах воды нет).
     /// </summary>
@@ -700,6 +979,8 @@ public static class Program
     private static int RunProbe()
     {
         CheckWorldScale();
+        CheckDayNight();
+        CheckNeeds();
 
         var host = Sim.Host.HostBuilder.Create().UseSettings(ProbeSettings).Build();
         host.Start();
@@ -918,6 +1199,9 @@ public static class Program
 
         // --- никто не залипает (мир уже пущен) ---------------------------------
         CheckNobodyStuck(worldHost, world);
+
+        // --- потребности в деле: отдых, вода, сон --------------------------------
+        CheckNeedsBehaviour(host, worldHost, world, map, terrain, humanId);
 
         host.StopAsync().GetAwaiter().GetResult();
         host.Dispose();

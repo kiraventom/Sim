@@ -25,7 +25,7 @@ public interface IWorldHost
     void TogglePause();
 
     /// <summary>Во сколько раз мир идёт быстрее реального времени (1 — как в жизни).</summary>
-    double SpeedMultiplier { get; }
+    double SpeedMultiplier { get; set; }
 
     void SpeedUp();
     void SlowDown();

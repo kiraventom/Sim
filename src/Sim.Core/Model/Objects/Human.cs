@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using Sim.Geometry;
@@ -6,6 +6,18 @@ using Sim.Model.Objects.Buildings;
 using Sim.Utils;
 
 namespace Sim.Model.Objects;
+
+/// <summary>
+/// Чем занят житель. От этого зависят потребности: у воды жажда падает, на отдыхе и во сне
+/// восстанавливается усталость, а пока идёт — усталость копится (см. <see cref="Needs"/>).
+/// </summary>
+internal enum HumanActivity
+{
+    Walking,
+    Resting,
+    Drinking,
+    Sleeping,
+}
 
 internal abstract class HumanTask(World world, Map map)
 {
@@ -15,13 +27,37 @@ internal abstract class HumanTask(World world, Map map)
     /// <summary>Что житель делает — это и показывается в панели деталей.</summary>
     public abstract string Title { get; }
 
+    /// <summary>Чем занят по существу: идёт / отдыхает / пьёт / спит.</summary>
+    public virtual HumanActivity Activity => HumanActivity.Walking;
+
     public abstract Point GetTargetPoint(Human human);
 
     /// <summary>
-    /// Задача выполнена. По умолчанию — житель дошёл до её точки. Отдых дома — исключение:
-    /// его точка совпадает с текущей, а задача кончается по времени.
+    /// Задача выполнена. По умолчанию — житель дошёл до её точки. Отдых и сон — исключения:
+    /// их точка совпадает с текущей, а задача кончается по времени.
     /// </summary>
     public virtual bool IsDone(Human human) => CMP.Equals(Map[human.Id].Pos, GetTargetPoint(human));
+
+    /// <summary>Рядом ли свой дом: тогда отдыхать и спать житель идёт домой, а не где попало.</summary>
+    protected bool HomeIsNear(Human human) =>
+        !human.Homeless
+        && World.Settings.MetersOf((Map[human.House.Id].Pos - Map[human.Id].Pos).Length) <= HOME_RANGE_METERS;
+
+    /// <summary>Дом ближе этого — идти к нему, а не отдыхать/спать на месте.</summary>
+    public const double HOME_RANGE_METERS = 30;
+
+    /// <summary>Житель уже вплотную к дому: можно заходить внутрь.</summary>
+    protected bool IsNearHouse(Human human)
+    {
+        var houseRect = Map[human.House.Id];
+        var humanRect = Map[human.Id];
+
+        var humanRadius = Math.Sqrt(Math.Pow(humanRect.Width / 2, 2) + Math.Pow(humanRect.Height / 2, 2));
+        var houseRadius = Math.Sqrt(Math.Pow(houseRect.Width / 2, 2) + Math.Pow(houseRect.Height / 2, 2));
+        var minDist = (humanRadius + houseRadius) * 1.1;
+
+        return (humanRect.Pos - houseRect.Pos).Length <= minDist;
+    }
 }
 
 internal class WanderTask(World world, Map map) : HumanTask(world, map)
@@ -39,77 +75,204 @@ internal class WanderTask(World world, Map map) : HumanTask(world, map)
     }
 }
 
-internal class MoveTask(World world, Map map, Point point) : HumanTask(world, map)
+/// <summary>
+/// Дневной отдых: житель останавливается на 30 минут. Если свой дом близко
+/// (<see cref="HumanTask.HOME_RANGE_METERS"/>), он идёт домой и отдыхает внутри;
+/// если нет — стоит там, где был, «в случайном месте».
+/// </summary>
+internal class RestTask(World world, Map map) : HumanTask(world, map)
 {
-    public override string Title => "идёт в точку";
+    private int _rested;
+    private bool _atHome;
+    private bool _resting;
+
+    public override string Title => _atHome ? "отдыхает дома" : "отдыхает";
+
+    public override HumanActivity Activity => _resting ? HumanActivity.Resting : HumanActivity.Walking;
+
+    private int RestTicks => (int)Math.Round(Needs.REST_SECONDS * World.TICKS_PER_SECOND);
+
+    public override Point GetTargetPoint(Human human)
+    {
+        var pos = Map[human.Id].Pos;
+        _atHome = HomeIsNear(human);
+
+        // дом далеко (или его нет) — отдыхаем на месте: это и есть «остановиться в случайном месте»
+        if (!_atHome)
+        {
+            _resting = true;
+            return pos;
+        }
+
+        if (!human.IsOutside)
+        {
+            _resting = true;
+            return pos;
+        }
+
+        if (!IsNearHouse(human))
+        {
+            _resting = false;
+            return Map[human.House.Id].Pos;
+        }
+
+        human.Enter(human.House);
+        _resting = true;
+        return pos;
+    }
+
+    public override bool IsDone(Human human)
+    {
+        // пока идёт к дому — не отдыхает
+        if (!_resting)
+            return false;
+
+        human.Rest(World.SECONDS_PER_TICK);
+
+        if (++_rested < RestTicks)
+            return false;
+
+        if (!human.IsOutside)
+            human.Leave();
+
+        return true;
+    }
+}
+
+/// <summary>
+/// Ночной сон: 8 часов. Есть дом — житель идёт домой и спит внутри (на карте его не видно);
+/// нет дома — идёт под ближайшее дерево и спит там.
+///
+/// Считаются только те тики, когда он уже лёг: пока идёт, он не спит. Поэтому прерывание
+/// (например, жажда) не «съедает» сон — после водопоя он продолжается с того же места,
+/// пока не набежит 8 часов.
+/// </summary>
+internal class SleepTask(World world, Map map) : HumanTask(world, map)
+{
+    private int _slept;
+    private bool _asleep;
+    private bool _bedSearched;
+    private Point? _bed;
+
+    public override string Title => _asleep ? "спит" : "идёт спать";
+
+    public override HumanActivity Activity => _asleep ? HumanActivity.Sleeping : HumanActivity.Walking;
+
+    private int SleepTicks => (int)Math.Round(Needs.SLEEP_SECONDS * World.TICKS_PER_SECOND);
+
+    public override Point GetTargetPoint(Human human)
+    {
+        var pos = Map[human.Id].Pos;
+        _asleep = false;
+
+        if (human.Homeless)
+        {
+            if (!_bedSearched)
+            {
+                _bedSearched = true;
+                _bed = World.NearestTreePoint(pos);
+            }
+
+            // леса на карте нет — спим где стоим, иначе житель ушёл бы в никуда
+            if (_bed is not Point bed)
+            {
+                _asleep = true;
+                return pos;
+            }
+
+            _asleep = CMP.Equals(pos, bed);
+            return bed;
+        }
+
+        if (!human.IsOutside)
+        {
+            _asleep = true;
+            return pos;
+        }
+
+        if (!IsNearHouse(human))
+            return Map[human.House.Id].Pos;
+
+        human.Enter(human.House);
+        _asleep = true;
+        return pos;
+    }
+
+    public override bool IsDone(Human human)
+    {
+        if (!_asleep)
+            return false;
+
+        human.Sleep(World.SECONDS_PER_TICK);
+
+        if (++_slept < SleepTicks)
+            return false;
+
+        // проснулся — выходим из дома: дальше день, прогулки и вода
+        if (!human.IsOutside)
+            human.Leave();
+
+        return true;
+    }
+}
+
+/// <summary>
+/// Водопой: дойти до ближайшей воды (мелководье озера или река) и постоять там 30 секунд,
+/// за которые жажда линейно уходит в ноль. После этого житель возвращается к тому делу,
+/// которое жажда прервала.
+/// </summary>
+internal class DrinkTask(World world, Map map) : HumanTask(world, map)
+{
+    /// <summary>Жажда ниже этого — напился, можно идти дальше.</summary>
+    private const double DONE_THIRST = 0.01;
+
+    private int _waited;
+    private bool _searched;
+    private Point? _water;
+    private bool _atWater;
+
+    public override string Title => _atWater ? "пьёт воду" : "идёт к воде";
+
+    public override HumanActivity Activity => _atWater ? HumanActivity.Drinking : HumanActivity.Walking;
+
+    private int DrinkTicks => (int)Math.Round(Needs.DRINK_SECONDS * World.TICKS_PER_SECOND);
 
     public override Point GetTargetPoint(Human human)
     {
         if (!human.IsOutside)
             human.Leave();
 
-        return point;
-    }
-}
+        var pos = Map[human.Id].Pos;
 
-internal class EnterHouseTask(World world, Map map) : HumanTask(world, map)
-{
-    public override string Title => "идёт домой";
-
-    public override Point GetTargetPoint(Human human)
-    {
-        var houseRect = Map[human.House.Id];
-        var humanRect = Map[human.Id];
-        var housePos = houseRect.Pos;
-        var humanPos = humanRect.Pos;
-        var dir = humanPos - housePos;
-        var dist = dir.Length;
-
-        var humanRadius = Math.Sqrt(Math.Pow(humanRect.Width / 2, 2) + Math.Pow(humanRect.Height / 2, 2));
-        var houseRadius = Math.Sqrt(Math.Pow(houseRect.Width / 2, 2) + Math.Pow(houseRect.Height / 2, 2));
-        var minDist = (humanRadius + houseRadius) * 1.1; 
-
-        if (dist <= minDist)
+        if (!_searched)
         {
-            human.Enter(human.House);
-            return humanPos;
+            _searched = true;
+            _water = World.NearestWaterPoint(pos);
         }
 
-        return housePos;
+        // воды на карте нет вовсе — стоим на месте и возвращаемся к делу, а не идём в никуда
+        if (_water is not Point water)
+        {
+            _atWater = true;
+            return pos;
+        }
+
+        _atWater = CMP.Equals(pos, water);
+        return water;
     }
-}
-
-/// <summary>
-/// Отдых дома: житель уже вошёл, теперь стоит внутри.
-///
-/// Раньше этого шага не было, и «дома» жило ноль тиков: <see cref="EnterHouseTask"/>
-/// заходил в дом и возвращал текущую точку, план тут же переходил к прогулке, а
-/// <see cref="WanderTask"/> в том же вызове делал Leave — житель только отмечался
-/// у порога и сразу уходил. Теперь он после входа действительно отдыхает.
-///
-/// Пока житель отдыхает, его прямоугольник остаётся у стены (внутрь дома он не влезает —
-/// дом непроходим), а на карте его не видно: <c>EntityBuilder</c> рисует только тех,
-/// кто снаружи.
-/// </summary>
-internal class RestHomeTask(World world, Map map) : HumanTask(world, map)
-{
-    /// <summary>Сколько тиков житель отдыхает дома.</summary>
-    private const int REST_TICKS = 10 * Sim.Model.World.TICKS_PER_SECOND;
-
-    private int _rested;
-
-    public override string Title => "дома";
-
-    public override Point GetTargetPoint(Human human) => Map[human.Id].Pos;
 
     public override bool IsDone(Human human)
     {
-        // оказался снаружи (например, дому некуда было его пустить) — заводим обратно,
-        // а не стоим у стены весь отдых
-        if (human.IsOutside)
-            human.Enter(human.House);
+        if (human.Thirst <= DONE_THIRST)
+            return true;
 
-        return ++_rested > REST_TICKS;
+        if (!_atWater)
+            return false;
+
+        human.Drink(World.SECONDS_PER_TICK);
+
+        // страховка: у воды не стоим вечно (30 секунд — это и есть весь водопой)
+        return ++_waited > DrinkTicks;
     }
 }
 
@@ -118,9 +281,23 @@ internal class PlanFactory(Map map, World world)
     public Plan Build() => new Plan(world, map);
 }
 
+/// <summary>
+/// План жителя: дневной цикл (прогулки) и стек прерываний (сон, вода, отдых).
+///
+/// Прерывание не теряет прерванное дело: задача остаётся в очереди/на дне стека вместе
+/// со своим состоянием (куда гулять, сколько уже проспал), поэтому после водопоя житель
+/// продолжает ровно то, что делал. Именно этого и просили: «вернётся к тому действию,
+/// которое он прервал».
+/// </summary>
 internal class Plan
 {
-    private readonly Queue<HumanTask> _tasks = [];
+    private const string NoTasks = "плана нет";
+
+    /// <summary>Дневной цикл: прогулки. Отдых, вода и сон — прерывания, их здесь нет.</summary>
+    private readonly Queue<HumanTask> _day = [];
+
+    /// <summary>Прерывания: верх стека — то, чем житель занят сейчас.</summary>
+    private readonly List<HumanTask> _urgent = [];
 
     public World World { get; }
     public Map Map { get; }
@@ -131,57 +308,124 @@ internal class Plan
         Map = map;
     }
 
-    /// <summary>Текущая задача плана — то, что житель делает сейчас.</summary>
-    public string CurrentTitle => _tasks.Count > 0 ? _tasks.Peek().Title : NoTasks;
+    /// <summary>Текущая задача — то, что житель делает сейчас.</summary>
+    public HumanTask Current => _urgent.Count > 0 ? _urgent[^1] : _day.Count > 0 ? _day.Peek() : null;
 
-    /// <summary>Следующая задача по плану: жители живут циклами «погулять — домой».</summary>
-    public string NextTitle => _tasks.Skip(1).FirstOrDefault()?.Title ?? NoTasks;
+    /// <summary>Что житель делает — для панели деталей.</summary>
+    public string CurrentTitle => Current?.Title ?? NoTasks;
 
-    private const string NoTasks = "плана нет";
+    /// <summary>Что будет делать после текущего дела.</summary>
+    public string NextTitle
+    {
+        get
+        {
+            // под прерыванием всегда лежит дневное дело, к нему и вернёмся
+            if (_urgent.Count > 0)
+                return _day.Count > 0 ? _day.Peek().Title : NoTasks;
+
+            return _day.Skip(1).FirstOrDefault()?.Title ?? NoTasks;
+        }
+    }
+
+    public HumanActivity CurrentActivity => Current?.Activity ?? HumanActivity.Walking;
+
+    public bool IsSleeping => _urgent.Any(task => task is SleepTask);
+    public bool IsDrinking => _urgent.Any(task => task is DrinkTask);
+    public bool IsResting => _urgent.Any(task => task is RestTask);
+
+    /// <summary>Ночь: лечь спать (повторно не кладём — житель уже спит или идёт домой).</summary>
+    public void Sleep()
+    {
+        if (IsSleeping)
+            return;
+
+        _urgent.Add(new SleepTask(World, Map));
+    }
+
+    /// <summary>Жажда: пойти к воде (второй водопой поверх первого не нужен).</summary>
+    public void Drink()
+    {
+        if (IsDrinking)
+            return;
+
+        _urgent.Add(new DrinkTask(World, Map));
+    }
+
+    /// <summary>Усталость: передохнуть 30 минут. Ночью вместо этого сон, у воды — сначала вода.</summary>
+    public void Rest()
+    {
+        if (IsResting || IsDrinking || IsSleeping)
+            return;
+
+        _urgent.Add(new RestTask(World, Map));
+    }
 
     /// <summary>Выбрасывает текущую (недостижимую) задачу из плана.</summary>
     public void DropTask(Human human)
     {
-        if (_tasks.Count > 0)
-            _tasks.Dequeue();
+        if (_urgent.Count > 0)
+            _urgent.RemoveAt(_urgent.Count - 1);
+        else if (_day.Count > 0)
+            _day.Dequeue();
 
-        EnsureTasks(human);
+        Refill(human);
     }
 
     public HumanTask GetTask(Human human)
     {
-        EnsureTasks(human);
-
-        // выполняемые задачи выкидываем пачкой: пока житель стоял дома, могли кончиться
-        // сразу две (отдых и прогулка), и одной проверки на вызов не хватало
-        while (_tasks.Peek().IsDone(human))
+        while (true)
         {
-            _tasks.Dequeue();
-            EnsureTasks(human);
-        }
+            var current = Current;
 
-        return _tasks.Peek();
+            if (current is null)
+            {
+                Refill(human);
+                current = Current;
+            }
+
+            if (current is null)
+                return null;
+
+            if (!current.IsDone(human))
+                return current;
+
+            PopDone(current);
+            Refill(human);
+        }
     }
 
-    private void EnsureTasks(Human human)
+    private void PopDone(HumanTask task)
     {
-        if (_tasks.Count == 0)
-            RefillTasks(human);
+        if (_urgent.Count > 0 && ReferenceEquals(_urgent[^1], task))
+            _urgent.RemoveAt(_urgent.Count - 1);
+        else if (_day.Count > 0 && ReferenceEquals(_day.Peek(), task))
+            _day.Dequeue();
+
+        // сон закончился: день начинается заново, вечерняя прогулка к утру устарела,
+        // а «отдых», который сон перекрыл, тоже больше не нужен
+        if (task is SleepTask)
+        {
+            _day.Clear();
+            _urgent.RemoveAll(other => other is RestTask);
+        }
     }
 
     /// <summary>
-    /// Цикл «погулять — домой — отдохнуть». Бездомному (в «обычном» мире домов нет)
-    /// достаются только прогулки: иначе план вёл бы его в несуществующий дом.
+    /// Добрать план: ночью — сон, днём — прогулка. Отдых сюда не входит: он случается
+    /// сам, когда накопилась усталость (см. <see cref="Human"/>).
     /// </summary>
-    private void RefillTasks(Human human)
+    private void Refill(Human human)
     {
-        _tasks.Enqueue(new WanderTask(World, Map));
-
-        if (human.Homeless)
+        if (_urgent.Count > 0 || _day.Count > 0)
             return;
 
-        _tasks.Enqueue(new EnterHouseTask(World, Map));
-        _tasks.Enqueue(new RestHomeTask(World, Map));
+        if (World.IsNight)
+        {
+            _urgent.Add(new SleepTask(World, Map));
+            return;
+        }
+
+        _day.Enqueue(new WanderTask(World, Map));
     }
 }
 
@@ -202,8 +446,31 @@ internal class Human : Movable
 
     private Plan Plan { get; }
 
-    /// <summary>Что делает сейчас — для панели деталей.</summary>
-    public string CurrentTaskTitle => IsOutside ? Plan.CurrentTitle : "дома";
+    private World World => Plan.World;
+
+    /// <summary>
+    /// Потребности жителя: жажда и усталость. Поле называется Vitals, а не Needs, чтобы
+    /// статические константы типа (<see cref="Needs.REST_SECONDS"/>) читались без путаницы.
+    /// </summary>
+    private Needs Vitals { get; } = new();
+
+    /// <summary>Жажда: 0 — не хочет пить, 1 — предел. Для панели и тестов.</summary>
+    public double Thirst => Vitals.Thirst;
+
+    /// <summary>Усталость: 0 — отдохнул, 1 — предел.</summary>
+    public double Fatigue => Vitals.Fatigue;
+
+    /// <summary>Чем занят: гуляет, отдыхает, пьёт или спит.</summary>
+    public HumanActivity Activity => Plan.CurrentActivity;
+
+    /// <summary>
+    /// Что делает сейчас — для панели деталей. Внутри дома видно не только «дома»:
+    /// сон и отдых там тоже происходят, и это видно («спит», «отдыхает дома»).
+    /// </summary>
+    public string CurrentTaskTitle =>
+        !IsOutside && Plan.CurrentActivity is not (HumanActivity.Sleeping or HumanActivity.Resting)
+            ? "дома"
+            : Plan.CurrentTitle;
 
     /// <summary>Что будет делать следующим шагом.</summary>
     public string NextTaskTitle => Plan.NextTitle;
@@ -233,6 +500,61 @@ internal class Human : Movable
 
         Speed = RND.Double(settings.CellsPerTick(SPEED_MIN_MPS), settings.CellsPerTick(SPEED_MAX_MPS));
     }
+
+    /// <summary>
+    /// Потребности и переходы планов — каждый тик, до шага (зовёт <see cref="World.Tick"/>).
+    /// </summary>
+    internal void UpdateState(double seconds)
+    {
+        Vitals.Grow(seconds, IsMoving, Plan.CurrentActivity == HumanActivity.Sleeping);
+        Interrupt(seconds);
+    }
+
+    /// <summary>
+    /// «Пора бросить текущее дело»: ночь, жажда, усталость. Каждое такое дело кладётся
+    /// в стек плана, поэтому прерванное не теряется — после водопоя житель продолжает
+    /// прогулку или сон с того же места.
+    /// </summary>
+    private void Interrupt(double seconds)
+    {
+        var activity = Plan.CurrentActivity;
+
+        // ночь: спать. Воду даём допить (30 секунд), иначе житель бросит водопой на полпути
+        if (World.IsNight && !Plan.IsSleeping && activity != HumanActivity.Drinking)
+        {
+            Plan.Sleep();
+            ResetPath();
+            return;
+        }
+
+        // жажда: чем выше, тем выше шанс прервать план и пойти к воде
+        if (activity != HumanActivity.Drinking && !Plan.IsDrinking && Needs.Roll(Vitals.Thirst, seconds))
+        {
+            Plan.Drink();
+            ResetPath();
+            return;
+        }
+
+        // усталость: днём можно прерваться на отдых; ночью отдых — это и так сон
+        if (!World.IsNight && activity == HumanActivity.Walking && !Plan.IsDrinking
+            && Needs.Roll(Vitals.Fatigue, seconds))
+        {
+            Plan.Rest();
+            ResetPath();
+        }
+    }
+
+    /// <summary>Пить (зовёт <see cref="DrinkTask"/>, пока житель стоит у воды).</summary>
+    internal void Drink(double seconds) => Vitals.Drink(seconds);
+
+    /// <summary>Отдыхать (зовёт <see cref="RestTask"/>).</summary>
+    internal void Rest(double seconds) => Vitals.Rest(seconds);
+
+    /// <summary>Спать (зовёт <see cref="SleepTask"/>).</summary>
+    internal void Sleep(double seconds) => Vitals.Sleep(seconds);
+
+    /// <summary>Тестовый крючок: сразу поставить потребности (нужно --probe).</summary>
+    internal void SetNeeds(double thirst, double fatigue) => Vitals.Set(thirst, fatigue);
 
     public bool AssignHouse(House house, bool force = false)
     {
@@ -292,7 +614,7 @@ internal class Human : Movable
     protected override Point GetNewTarget()
     {
         var task = Plan.GetTask(this);
-        return task.GetTargetPoint(this);
+        return task?.GetTargetPoint(this) ?? Point.INVALID;
     }
 
     protected override void OnPathBuildFailed() => Plan.DropTask(this);
