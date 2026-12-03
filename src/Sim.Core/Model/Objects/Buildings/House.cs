@@ -3,10 +3,12 @@ namespace Sim.Model.Objects.Buildings;
 internal class House : Building
 {
     /// <summary>
-    /// Размер дома в клетках (≈ два дерева). Именно в клетках, а не долей карты: на карте
-    /// 500×500 он занимает 6% её ширины, на 15000×15000 — 0.2%.
+    /// Размер дома: 10 × 10 м — обычный деревенский дом, это 100 клеток
+    /// (<see cref="WorldSettings.CELL_METERS"/>). Именно в клетках, а не долей карты:
+    /// на карте 2000×2000 он занимает 5% её ширины, на 15000×15000 — 0.7%.
+    /// Крона взрослого дерева (60–100 клеток) бывает с этот дом — так и должно быть.
     /// </summary>
-    public const double SIZE_CELLS = 30;
+    public static readonly double SIZE_CELLS = WorldSettings.Meters(10);
 
     public Human Owner { get; private set; }
 

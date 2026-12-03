@@ -22,15 +22,17 @@ internal readonly struct LandscapeItem(ObstacleKind kind, Rect[] parts, Point fl
 /// Расстановка препятствий паттернами, а не «случайный квадрат в случайном месте»:
 ///
 /// * озеро — одно на карту, крупное, собрано из клипающихся плит (форма не прямоугольная);
-/// * река — вытянутая извилистая цепочка сегментов от края карты до озера;
-/// * лес — плотные кластеры мелких деревьев;
-/// * камни — небольшие, разбросаны по карте.
+/// * река — извилистая цепочка сегментов от края карты до озера, с переменной шириной;
+/// * лес — кластеры деревьев с кроной 6–10 м;
+/// * камни — валуны 0.5–1.5 м, разбросаны по карте.
 ///
 /// Все размеры заданы **в клетках** и переводятся в координаты карты через
-/// <see cref="WorldSettings.Cells"/>: на карте 500×500 дерево в 15 клеток — это 3% её
-/// ширины, на 15000×15000 — 0.1%. Число препятствий приходит уже пересчитанным по площади
-/// (<see cref="WorldSettings.ObstaclesBudget"/>), поэтому плотность леса и камней на любой
-/// карте одна и та же — как на эталонной 1000×1000.
+/// <see cref="WorldSettings.Cells"/>: на карте 2000×2000 (200 м) дерево в 80 клеток —
+/// это 4% её ширины (8 м), на 15000×15000 (1.5 км) — 0.5%. Метры → клетки считает
+/// <see cref="WorldSettings.Meters"/> (1 клетка = 10 см), поэтому размеры объектов
+/// согласованы между собой, а не выдуманы по отдельности. Число препятствий приходит уже
+/// пересчитанным по площади (<see cref="WorldSettings.ObstaclesBudget"/>), поэтому плотность
+/// леса и камней на любой карте одна и та же — как на эталонной 1000×1000 (гектар).
 ///
 /// Генератор сам следит, чтобы фигуры не налезали друг на друга и не вылезали за карту.
 /// Проверка наложения идёт через свою сетку <see cref="RectGrid"/>: на 15000×15000
@@ -41,33 +43,88 @@ internal sealed class LandscapeGenerator(WorldSettings settings)
     /// <summary>Сколько бюджета препятствий уходит в лес, остальное — камни.</summary>
     private const double FOREST_SHARE = 0.68;
 
-    // --- размеры в клетках эталонного мира 1000×1000 -------------------------
+    // --- размеры в клетках (1 клетка = 0.1 м) ----------------------------------
+    // Числа заданы в метрах через WorldSettings.Meters — так их можно проверить линейкой.
+    // Эталон — человек: 5 клеток = ~0.5 м в плане.
 
-    private const double MAP_MARGIN_CELLS = 20;
-    private const double BORDER_INSET_CELLS = 1;
+    /// <summary>Отступ от края карты: 10 м — озеро не липнет к границе.</summary>
+    private static readonly double MAP_MARGIN_CELLS = WorldSettings.Meters(10);
 
-    private const double LAKE_RADIUS_MIN_CELLS = 90;
-    private const double LAKE_RADIUS_MAX_CELLS = 150;
-    private const double LAKE_FALLBACK_RADIUS_CELLS = 90;
+    /// <summary>Где начинается русло: 1 м от края — на краю карты, но без обрезки плиты.</summary>
+    private static readonly double BORDER_INSET_CELLS = WorldSettings.Meters(1);
 
-    private const double RIVER_MIN_DISTANCE_CELLS = 350;
-    private const double RIVER_AMPLITUDE_MIN_CELLS = 30;
-    private const double RIVER_AMPLITUDE_MAX_CELLS = 75;
-    private const double RIVER_WIDTH_MIN_CELLS = 14;
-    private const double RIVER_WIDTH_MAX_CELLS = 24;
-    private const double RIVER_FALLBACK_AMPLITUDE_CELLS = 20;
-    private const double RIVER_FALLBACK_WIDTH_CELLS = 18;
+    /// <summary>Озеро: радиус 30–55 м, то есть водомоина 60–110 м в поперечнике.</summary>
+    private static readonly double LAKE_RADIUS_MIN_CELLS = WorldSettings.Meters(30);
+    private static readonly double LAKE_RADIUS_MAX_CELLS = WorldSettings.Meters(55);
+    private static readonly double LAKE_FALLBACK_RADIUS_CELLS = WorldSettings.Meters(30);
 
-    private const double TREE_SIZE_MIN_CELLS = 11;
-    private const double TREE_SIZE_MAX_CELLS = 19;
-    private const double FOREST_CLUSTER_RADIUS_MIN_CELLS = 32;
-    private const double FOREST_CLUSTER_RADIUS_MAX_CELLS = 65;
+    /// <summary>От края карты до озера река должна пройти хотя бы 40 м — иначе излучинам негде быть.</summary>
+    private static readonly double RIVER_MIN_DISTANCE_CELLS = WorldSettings.Meters(40);
+
+    /// <summary>Ширина русла: 12–22 м. Река шире кроны самого большого дерева (10 м).</summary>
+    private static readonly double RIVER_WIDTH_MIN_CELLS = WorldSettings.Meters(12);
+    private static readonly double RIVER_WIDTH_MAX_CELLS = WorldSettings.Meters(22);
+
+    /// <summary>Ширина протоки в вырожденном случае (озеро в центре занятой карты): 14 м.</summary>
+    private static readonly double RIVER_FALLBACK_WIDTH_CELLS = WorldSettings.Meters(14);
+
+    // --- форма русла: всё в ширинах русла, а не в клетках карты ---------------
+    // Это и есть лечение «прямой палки»: длина волны и амплитуда привязаны к самой
+    // реке, поэтому на любой карте у русла столько изгибов, сколько у настоящей реки
+    // такого размера — а не одна дуга на всю карту.
+
+    /// <summary>Длина волны излучины в ширинах русла: у равнинных рек 10–14 ширин.</summary>
+    private const double RIVER_BEND_WAVELENGTH_MIN = 10;
+    private const double RIVER_BEND_WAVELENGTH_MAX = 14;
+
+    /// <summary>
+    /// Сколько излучин минимум уложить на маршрут. Волна считается целым числом периодов,
+    /// а не куском синуса: иначе на коротком маршруте (карта 200 м) от волны остаётся
+    /// одна дуга — та же «прямая палка», от которой уходим.
+    /// </summary>
+    private const double RIVER_MIN_BENDS = 1;
+
+    /// <summary>Размах излучины в ширинах русла (от прямой до прямой).</summary>
+    private const double RIVER_BEND_AMPLITUDE_MIN = 2.0;
+    private const double RIVER_BEND_AMPLITUDE_MAX = 3.0;
+
+    /// <summary>Мелкая рябь поверх излучин: своя волна в 3–5 ширин — берег перестаёт быть гладким.</summary>
+    private const double RIVER_RIPPLE_WAVELENGTH_MIN = 3;
+    private const double RIVER_RIPPLE_WAVELENGTH_MAX = 5;
+    private const double RIVER_RIPPLE_AMPLITUDE_MIN = 0.25;
+    private const double RIVER_RIPPLE_AMPLITUDE_MAX = 0.55;
+
+    /// <summary>Насколько ширина гуляет вдоль русла (плёсы и перекаты): ±35 %.</summary>
+    private const double RIVER_WIDTH_SWING = 0.35;
+
+    /// <summary>Длина волны «плёс — перекат» в ширинах русла.</summary>
+    private const double RIVER_POOL_WAVELENGTH_MIN = 6;
+    private const double RIVER_POOL_WAVELENGTH_MAX = 12;
+
+    /// <summary>Насколько река расширяется к устью: +15 %.</summary>
+    private const double RIVER_MOUTH_WIDENING = 0.15;
+
+    /// <summary>Излучина не уводит русло от прямой дальше этой доли карты.</summary>
+    private const double RIVER_MAX_LATERAL = 0.15;
+
+    /// <summary>Дерево: крона 6–10 м (у взрослого дуба 8–12 м).</summary>
+    private static readonly double TREE_SIZE_MIN_CELLS = WorldSettings.Meters(6);
+    private static readonly double TREE_SIZE_MAX_CELLS = WorldSettings.Meters(10);
+
+    /// <summary>
+    /// Пятно леса: радиус 14–22 м. Десяток деревьев с кроной 6–10 м физически не
+    /// помещается в круг радиусом меньше 15 м (они не налезают друг на друга), а пятно
+    /// шире 25 м — это уже не роща, а половина карты 200×200.
+    /// </summary>
+    private static readonly double FOREST_CLUSTER_RADIUS_MIN_CELLS = WorldSettings.Meters(14);
+    private static readonly double FOREST_CLUSTER_RADIUS_MAX_CELLS = WorldSettings.Meters(22);
 
     /// <summary>Сколько деревьев в одном кластере (среднее).</summary>
     private const int TREES_PER_CLUSTER = 11;
 
-    private const double ROCK_SIZE_MIN_CELLS = 14;
-    private const double ROCK_SIZE_MAX_CELLS = 32;
+    /// <summary>Камень: 0.5–1.5 м — валун, через который не пройдёшь, но и не скала.</summary>
+    private static readonly double ROCK_SIZE_MIN_CELLS = WorldSettings.Meters(0.5);
+    private static readonly double ROCK_SIZE_MAX_CELLS = WorldSettings.Meters(1.5);
 
     private readonly RectGrid _taken = new();
 
@@ -183,9 +240,8 @@ internal sealed class LandscapeGenerator(WorldSettings settings)
 
             var parts = BuildRiverChain(
                 start, lake,
-                RandCells(RIVER_AMPLITUDE_MIN_CELLS, RIVER_AMPLITUDE_MAX_CELLS),
-                RND.Double(0.8, 1.8),
-                RandCells(RIVER_WIDTH_MIN_CELLS, RIVER_WIDTH_MAX_CELLS));
+                RandCells(RIVER_WIDTH_MIN_CELLS, RIVER_WIDTH_MAX_CELLS),
+                1.0);
 
             if (!ReachesWater(lake, parts[^1]))
                 continue;
@@ -200,9 +256,9 @@ internal sealed class LandscapeGenerator(WorldSettings settings)
             return item;
         }
 
-        // не нашлось извилистого варианта — протока по прямой от ближайшего края
+        // не нашлось извилистого варианта — протока почти по прямой от ближайшего края
         var fallbackStart = ClosestBorderPoint(lake.FlowTarget);
-        var fallback = BuildRiverChain(fallbackStart, lake, C(RIVER_FALLBACK_AMPLITUDE_CELLS), 1.0, C(RIVER_FALLBACK_WIDTH_CELLS));
+        var fallback = BuildRiverChain(fallbackStart, lake, C(RIVER_FALLBACK_WIDTH_CELLS), 0.3);
         var fallbackItem = new LandscapeItem(ObstacleKind.River, [.. fallback], lake.FlowTarget);
 
         foreach (var part in fallbackItem.Parts)
@@ -211,8 +267,14 @@ internal sealed class LandscapeGenerator(WorldSettings settings)
         return fallbackItem;
     }
 
-    /// <summary>Русло от точки на краю карты до воды: извивы плюс гарантированная достройка до озера.</summary>
-    private static List<Rect> BuildRiverChain(Point start, LandscapeItem lake, double amplitude, double frequency, double width)
+    /// <summary>
+    /// Русло от точки на краю карты до воды: излучины в масштабе самой реки, поверх них
+    /// мелкая рябь, ширина гуляет вдоль русла (плёсы и перекаты), плюс гарантированная
+    /// достройка до озера.
+    /// </summary>
+    /// <param name="width">Ширина русла в координатах карты.</param>
+    /// <param name="meanderScale">1 — обычные излучины, меньше — почти прямая протока.</param>
+    private static List<Rect> BuildRiverChain(Point start, LandscapeItem lake, double width, double meanderScale)
     {
         var target = lake.FlowTarget;
         var delta = target - start;
@@ -220,39 +282,79 @@ internal sealed class LandscapeGenerator(WorldSettings settings)
         var direction = delta.Normalize();
         var normal = new Point(-direction.Y, direction.X);
 
-        // сегменты идут вплотную: шаг — около ширины русла. Верхняя граница щедрая, потому что
-        // русло теперь измеряется в клетках: на карте 15000×15000 это сотни сегментов,
-        // и на старом пределе 48 река превращалась бы в пунктир
-        var steps = Math.Clamp((int)Math.Ceiling(distance / (width * 0.7)), 8, 2048);
+        // Сегменты идут вплотную: шаг вчетверо меньше ширины, иначе цепочка квадратов
+        // читается как лесенка из бусин (особенно на маленькой карте, где шаг был 9–10 м).
+        // Нижняя граница — не «сколько влезет», а «чтобы край был плавным»
+        var steps = Math.Clamp((int)Math.Ceiling(distance / (width * 0.25)), 32, 6000);
         var stepLength = distance / steps;
+
+        // Вся форма — в ширинах русла, а не в долях карты. Иначе волна задана в долях
+        // карты и на большой карте сжимается в нитку: именно так русло и превращалось
+        // в прямую палку на 10000 и больше (амплитуда 30–75 клеток при длине в 13 000).
+        var bendLength = width * RND.Double(RIVER_BEND_WAVELENGTH_MIN, RIVER_BEND_WAVELENGTH_MAX);
+        var rippleLength = width * RND.Double(RIVER_RIPPLE_WAVELENGTH_MIN, RIVER_RIPPLE_WAVELENGTH_MAX);
+        var poolLength = width * RND.Double(RIVER_POOL_WAVELENGTH_MIN, RIVER_POOL_WAVELENGTH_MAX);
+
+        // Излучины считаем целыми периодами на маршрут: волна в десять ширин на коротком
+        // русле даёт кусок синуса (одну дугу), а нам нужен честный изгиб — туда и обратно.
+        var bendPeriods = Math.Max(RIVER_MIN_BENDS, (int)Math.Round(distance / bendLength));
+        var ripplePeriods = Math.Max(3, (int)Math.Round(distance / rippleLength));
+        var poolPeriods = Math.Max(2, (int)Math.Round(distance / poolLength));
+
+        var bendAmp = width * RND.Double(RIVER_BEND_AMPLITUDE_MIN, RIVER_BEND_AMPLITUDE_MAX) * meanderScale;
+        var rippleAmp = width * RND.Double(RIVER_RIPPLE_AMPLITUDE_MIN, RIVER_RIPPLE_AMPLITUDE_MAX) * meanderScale;
+
+        var bendPhase = RND.Double(0, Math.PI * 2);
+        var ripplePhase = RND.Double(0, Math.PI * 2);
+        var poolPhase = RND.Double(0, Math.PI * 2);
+
+        // изгиб не должен выносить русло за край карты: тогда его срежет ClampEdges
+        // и на карте появится прямой участок вдоль границы
+        var lateralTotal = bendAmp + rippleAmp;
+
+        if (lateralTotal > RIVER_MAX_LATERAL)
+        {
+            var shrink = RIVER_MAX_LATERAL / lateralTotal;
+            bendAmp *= shrink;
+            rippleAmp *= shrink;
+        }
 
         var parts = new List<Rect>();
 
         for (int i = 0; i <= steps; ++i)
         {
             var t = (double)i / steps;
+            var s = distance * t;
 
             // огибающая обнуляет извивы на концах: река стартует с края карты
             // и входит в озеро, а не извивается уже внутри него
-            var lateral = Math.Sin(t * Math.PI * frequency) * amplitude * Math.Sin(Math.PI * t);
-            var center = start + direction * (distance * t) + normal * lateral;
-            var size = width * RND.Double(0.9, 1.15);
+            var envelope = Math.Sin(Math.PI * t);
+            var lateral = (bendAmp * Math.Sin(2 * Math.PI * bendPeriods * t + bendPhase)
+                + rippleAmp * Math.Sin(2 * Math.PI * ripplePeriods * t + ripplePhase)) * envelope;
 
-            parts.Add(ClampEdges(new Rect(center, new Size(size, size))));
+            var center = start + direction * s + normal * lateral;
+
+            // плёсы и перекаты: русло местами шире, местами уже; к устью — плавно шире
+            var widthNow = width
+                * (1 + RIVER_WIDTH_SWING * Math.Sin(2 * Math.PI * poolPeriods * t + poolPhase))
+                * (1 + RIVER_MOUTH_WIDENING * t);
+
+            parts.Add(ClampEdges(new Rect(center, new Size(widthNow, widthNow))));
 
             if (ReachesWater(lake, parts[^1]) && i > 2)
                 break;
         }
 
-        // извивы могли увести русло мимо воды — достраиваем короткий участок к центру озера
+        // изгибы могли увести русло мимо воды — достраиваем участок к центру озера
         // (шагов много: на большой карте от края до озера далеко)
-        var guardSteps = Math.Clamp((int)Math.Ceiling(distance / Math.Max(stepLength, width * 0.6)) + 10, 80, 4096);
+        var guardStep = Math.Max(stepLength, width * 0.6);
+        var guardSteps = Math.Clamp((int)Math.Ceiling((parts[^1].Pos - target).Length / guardStep) + 10, 12, 4096);
 
         for (int guard = 0; guard < guardSteps && !ReachesWater(lake, parts[^1]); ++guard)
         {
             var from = parts[^1].Pos;
             var toCenter = (target - from).Normalize();
-            var next = from + toCenter * Math.Max(stepLength, width * 0.6);
+            var next = from + toCenter * guardStep;
 
             parts.Add(ClampEdges(new Rect(next, new Size(width, width))));
         }
