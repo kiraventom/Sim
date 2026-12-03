@@ -100,6 +100,18 @@ public abstract class Renderer
 
     public void ToggleLines() => DrawPaths = !DrawPaths;
 
+    /// <summary>
+    /// Рисовать ли траектории жителей (маршруты). Нужно кнопке в UI: включение/выключение
+    /// без пересоздания карты и без знания о том, что рисование — это флаг в рендерере.
+    /// Данные для этих линий собирает EntityBuilder — просьба выключить идёт в мир
+    /// отдельно (<c>IWorldHost.PathsVisible</c>).
+    /// </summary>
+    public bool ShowPaths
+    {
+        get => DrawPaths;
+        set => DrawPaths = value;
+    }
+
     protected virtual void DrawInternal(SKCanvas canvas)
     {
     }

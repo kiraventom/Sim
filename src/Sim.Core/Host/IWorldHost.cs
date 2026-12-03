@@ -24,10 +24,16 @@ public interface IWorldHost
 
     void TogglePause();
 
+    /// <summary>Во сколько раз мир идёт быстрее реального времени (1 — как в жизни).</summary>
+    double SpeedMultiplier { get; }
+
     void SpeedUp();
     void SlowDown();
     void ResetSpeed();
-    
+
+    /// <summary>Рисовать ли траектории жителей (кнопка в UI).</summary>
+    bool PathsVisible { get; set; }
+
     void UpdateSnapshot(EntitySnapshot snapshot);
     void UnselectObject();
 }

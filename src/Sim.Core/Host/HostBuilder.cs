@@ -105,6 +105,7 @@ public class HostBuilder
     {
         _builder.Services
             .AddSingleton<WorldSettings>(_settings)
+            .AddSingleton<ViewPreferences>()
             .AddSingleton<Map>()
             .AddSingleton<World>()
             .AddSingleton<TerrainGrid>()

@@ -27,15 +27,36 @@ internal class WorldHost(
     EntityBuilder entityBuilder,
     ObjectInfoBuilder infoBuilder,
     WorldSettings settings,
+    ViewPreferences viewPreferences,
     HumanFactory humanFactory,
     ObstacleFactory obstacleFactory,
     BuildingFactory buildingFactory) : BackgroundService, IWorldHost
 {
-    private double SpeedMod = 1.0;
-    private int Interval => Math.Max(1, (int)((1000.0 * SpeedMod) / World.TICKS_PER_SECOND));
+    /// <summary>
+    /// Самый медленный темп: в 16 раз медленнее реального времени (1 тик = 16/60 с мира).
+    /// Ниже смысла нет — прогулка занимала бы часы.
+    /// </summary>
+    public const double MIN_SPEED = 1.0 / 16;
+
+    /// <summary>
+    /// Самый быстрый темп: в 16 раз быстрее реального времени. Выше не пускаем не из
+    /// вредности: тик стоит 0.3–0.5 мс на десктопе и в 5–10 раз дороже на телефоне,
+    /// поэтому 960 тиков/с устройство всё равно не оттикает — мир начнёт отставать
+    /// от своего расписания, и кнопка «быстрее» перестанет что-либо менять.
+    /// </summary>
+    public const double MAX_SPEED = 16.0;
+
+    /// <summary>Во сколько раз мир быстрее реального времени: 1 — как в жизни.</summary>
+    private double _speed = 1.0;
+
+    /// <summary>Период тика в миллисекундах: 60 тиков в секунду реального времени × скорость.</summary>
+    private int Interval => Math.Max(1, (int)Math.Round(1000.0 / (World.TICKS_PER_SECOND * _speed)));
 
     private bool _isPaused = false;
     private int _selectedIndex = -1;
+
+    /// <summary>Показ поменялся — надо пересобрать снапшот даже на паузе.</summary>
+    private volatile bool _viewDirty;
 
     // --- замеры частоты тиков ------------------------------------------------
 
@@ -72,6 +93,24 @@ internal class WorldHost(
     public void UpdateSnapshot(EntitySnapshot snapshot) => cache.UpdateSnapshot(snapshot);
 
     public void TogglePause() => _isPaused = !_isPaused;
+
+    public double SpeedMultiplier => _speed;
+
+    public bool PathsVisible
+    {
+        get => viewPreferences.PathsVisible;
+        set
+        {
+            if (viewPreferences.PathsVisible == value)
+                return;
+
+            viewPreferences.PathsVisible = value;
+
+            // снапшот пересоберёт поток мира (см. ExecuteAsync): на паузе тиков нет,
+            // и без этого на экране остались бы старые линии
+            _viewDirty = true;
+        }
+    }
 
     public void SelectNextObject()
     {
@@ -128,7 +167,7 @@ internal class WorldHost(
         return
             $"""
             Пауза: {_isPaused}
-            Скорость: {(1.0 / SpeedMod):0.##}x ({Interval} мс на тик, {World.TICKS_PER_SECOND} тиков/с)
+            Скорость: {_speed:0.##}× ({Interval} мс на тик, {World.TICKS_PER_SECOND} тиков/с)
             {TickInfo}
             Карта: {settings.MapWidth}×{settings.MapHeight} клеток
             Жителей: {world.Objects.Values.OfType<Human>().Count()}
@@ -225,10 +264,16 @@ internal class WorldHost(
         {
             if (!_isPaused)
             {
+                _viewDirty = false;   // тик и так пересоберёт снапшот в конце
                 _tickWatch.Restart();
                 world.Tick();
                 _tickWatch.Stop();
                 AccountTick(_tickWatch.Elapsed.TotalMilliseconds);
+            }
+            else if (_viewDirty)
+            {
+                _viewDirty = false;
+                cache.Refresh();
             }
 
             timer.Period = TimeSpan.FromMilliseconds(Interval);
@@ -311,8 +356,14 @@ internal class WorldHost(
         return text.ToString();
     }
 
-    /// <summary>Сколько раз пробуем поставить объект, прежде чем сдаться.</summary>
-    private const int PLACE_ATTEMPTS = 3;
+    /// <summary>
+    /// Сколько раз пробуем поставить объект, прежде чем сдаться.
+    ///
+    /// Было 3 — для пустой карты хватало, а в плотном мире (большое озеро и густой лес
+    /// на маленькой карте) дом 10×10 м с трёх случайных попыток не находил свободного
+    /// места, и в мире не оставалось ни одного жителя.
+    /// </summary>
+    private const int PLACE_ATTEMPTS = 12;
 
     /// <summary>
     /// Дома вместе с их будущими жителями: дом ставим до пересчёта сетки, жителя — после,
@@ -406,20 +457,9 @@ internal class WorldHost(
         return false;
     }
 
-    public void SpeedUp()
-    {
-        var speedMod = SpeedMod * 0.5;
-        SpeedMod = speedMod < 0.05 ? 0.05 : speedMod;
-    }
+    public void SpeedUp() => _speed = Math.Min(_speed * 2, MAX_SPEED);
 
-    public void SlowDown()
-    {
-        var speedMod = SpeedMod * 2;
-        SpeedMod = speedMod > 50 ? 50 : speedMod;
-    }
+    public void SlowDown() => _speed = Math.Max(_speed / 2, MIN_SPEED);
 
-    public void ResetSpeed()
-    {
-        SpeedMod = 1.0;
-    }
+    public void ResetSpeed() => _speed = 1.0;
 }

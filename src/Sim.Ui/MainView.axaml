@@ -32,19 +32,33 @@
             </Viewbox>
         </Border>
 
-        <!-- Панель управления: пауза и масштаб (кнопки — чтобы зум был доступен
-             и без жестов: на телефоне пинч иногда перехватывает система). -->
+        <!-- Панель управления: пауза, масштаб, темп мира и траектории. Кнопки — чтобы всё
+             это было доступно и без жестов: на телефоне пинч иногда перехватывает система.
+             WrapPanel переносит лишние кнопки на вторую строку сами: на широком экране
+             всё в один ряд, на узком — в два, без залезания за край. -->
         <Border Grid.Row="2" Background="#1A1A1A" BorderThickness="0,1,0,1" BorderBrush="#333333">
-            <StackPanel Orientation="Horizontal" Spacing="8" Margin="6">
+            <WrapPanel Margin="6,6,0,0">
                 <Button Name="PauseButton" Content="Пауза" Click="OnPauseClick"
-                        MinWidth="120" Height="40" FontSize="13" />
+                        MinWidth="110" Height="40" FontSize="13" Margin="0,0,8,6" />
                 <Button Name="ZoomOutButton" Content="−" Click="OnZoomOutClick"
-                        Width="44" Height="40" FontSize="18" />
+                        Width="44" Height="40" FontSize="18" Margin="0,0,8,6" />
                 <Button Name="ZoomInButton" Content="+" Click="OnZoomInClick"
-                        Width="44" Height="40" FontSize="18" />
+                        Width="44" Height="40" FontSize="18" Margin="0,0,8,6" />
                 <Button Name="ResetViewButton" Content="вся карта" Click="OnResetViewClick"
-                        Height="40" FontSize="12" Padding="10,0" />
-            </StackPanel>
+                        Height="40" FontSize="12" Padding="10,0" Margin="0,0,8,6" />
+
+                <!-- Темп мира: каждое нажатие вдвое (в пределах 1/16…16 от реального
+                     времени). Средняя кнопка показывает текущий темп и возвращает 1×. -->
+                <Button Name="SlowDownButton" Content="медленнее" Click="OnSlowDownClick"
+                        Height="40" FontSize="12" Padding="10,0" Margin="0,0,8,6" />
+                <Button Name="SpeedResetButton" Content="×1" Click="OnSpeedResetClick"
+                        Height="40" FontSize="12" Padding="10,0" MinWidth="62" Margin="0,0,8,6" />
+                <Button Name="SpeedUpButton" Content="быстрее" Click="OnSpeedUpClick"
+                        Height="40" FontSize="12" Padding="10,0" Margin="0,0,8,6" />
+
+                <Button Name="PathsButton" Content="траектории: вкл" Click="OnPathsClick"
+                        Height="40" FontSize="12" Padding="10,0" Margin="0,0,8,6" />
+            </WrapPanel>
         </Border>
 
         <!-- Компактные панели под картой: состояние мира и детали выбранного объекта.
@@ -77,7 +91,8 @@
                     <TextBlock Text="Новый мир" FontSize="16" Foreground="#EEEEEE" />
 
                     <!-- Мир бывает двух видов: «обычный» — готовый, без домов; «настраиваемый» —
-                         с полями ниже. По умолчанию — «обычный»: он же создаётся на старте. -->
+                         с домами, без препятствий и с сидом. Размер мира и число жителей
+                         выбираются в обоих — это то, что меняют чаще всего. -->
                     <StackPanel Orientation="Horizontal" Spacing="14">
                         <RadioButton Name="NormalWorldRadio" Content="обычный"
                                      IsChecked="True" IsCheckedChanged="OnWorldModeChanged" FontSize="13" />
@@ -86,11 +101,11 @@
                     </StackPanel>
 
                     <TextBlock Name="NormalWorldHint" FontSize="11" Foreground="#999999"
-                               TextWrapping="Wrap" Text="без домов · жители просто гуляют" />
+                               TextWrapping="Wrap" Text="без домов · жители просто гуляют · ландшафт есть" />
 
-                    <StackPanel Name="CustomWorldSettings" Spacing="10" IsVisible="False">
+                    <StackPanel Spacing="10">
                         <StackPanel Spacing="3">
-                            <TextBlock Text="размер карты" FontSize="10" Foreground="#888888" />
+                            <TextBlock Text="размер мира" FontSize="10" Foreground="#888888" />
                             <ComboBox Name="MapSizeBox" HorizontalAlignment="Stretch" FontSize="13" />
                         </StackPanel>
 
@@ -99,7 +114,10 @@
                             <NumericUpDown Name="HumansBox" Minimum="1" Maximum="200" Increment="1"
                                            Value="20" FormatString="0" FontSize="13" />
                         </StackPanel>
+                    </StackPanel>
 
+                    <!-- Только у «настраиваемого»: что ещё отличается от готового мира. -->
+                    <StackPanel Name="CustomWorldSettings" Spacing="10" IsVisible="False">
                         <CheckBox Name="ObstaclesBox" Content="препятствия (озеро, река, лес, камни)"
                                   IsChecked="True" FontSize="12" />
 

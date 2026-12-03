@@ -326,7 +326,7 @@ internal sealed class TerrainGrid(Map map, WorldSettings settings) : ICostField
                 var ny = y + dy;
 
                 if (nx < 0 || ny < 0 || nx >= _size || ny >= _size)
-                    return true;
+                    continue;   // за краем карты не берег: озеро, срезанное границей, там глубокое
 
                 if (_speed[ny * _size + nx] != LAKE_MARKER)
                     return true;
