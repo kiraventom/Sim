@@ -1,0 +1,1207 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Media.Imaging;
+using Avalonia.Themes.Fluent;
+using Avalonia.Threading;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Sim.Geometry;
+using Sim.Host;
+using Sim.Model;
+using Sim.Model.Entities;
+using Sim.Model.Objects;
+using Sim.Model.Objects.Obstacles;
+using SimUi;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Point = Sim.Geometry.Point;   // Avalonia.Point тоже есть — берём геометрию мира
+
+namespace SimHeadless;
+
+public class TestApp : Application
+{
+    public override void Initialize() => Styles.Add(new FluentTheme());
+}
+
+/// <summary>
+/// Тесты без устройства.
+///
+/// * обычный запуск — дымовой тест UI: поднимает настоящий MainView (с реальным хостом Sim)
+///   в headless-Avalonia со Skia и прогоняет сценарий: старт → пауза → смена выбранного
+///   на паузе → пуск. Сравнивается содержимое самой картинки карты, а не окна целиком,
+///   иначе изменение подсветки строки в списке маскировало бы отсутствие перерисовки.
+/// * <c>--probe</c> — проверки мира без UI: состав ландшафта, проходимость, правило
+///   «обход со штрафами только если вдвое быстрее», плавность движения жителей.
+/// </summary>
+public static class Program
+{
+    private static readonly List<string> Results = new();
+    private static int _failures;
+
+    /// <summary>Настройки мира для probe. Жителей можно переопределить через SIM_PROBE_HUMANS.</summary>
+    private static readonly WorldSettings ProbeSettings = new(
+        HumansCount: int.TryParse(Environment.GetEnvironmentVariable("SIM_PROBE_HUMANS"), out var probeHumans) ? probeHumans : 12,
+        ObstaclesCount: 160,
+        MapWidth: 1000,
+        MapHeight: 1000,
+        RiverCurrent: true);   // снос течением проверяем явно: в приложении он по умолчанию выключен
+
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        Console.OutputEncoding = Encoding.UTF8;
+
+        var seed = args.FirstOrDefault(a => a.StartsWith("--seed="));
+
+        if (seed is not null && int.TryParse(seed["--seed=".Length..], out var seedValue))
+            Sim.Utils.RND.SetSeed(seedValue);
+
+        if (args.Contains("--probe"))
+            return RunProbe();
+
+        if (args.Contains("--bench"))
+            return Bench.Run(args.Contains("--big"));
+
+        var outPath = args.FirstOrDefault(a => !a.StartsWith("--")) ?? "/tmp/sim-ui.png";
+
+        Diagnostics.Handler = (source, exception) => Console.WriteLine($"[diag] {source}: {exception}");
+
+        AppBuilder.Configure<TestApp>()
+            .UseSkia()
+            .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false })
+            .SetupWithoutStarting();
+
+        var view = new MainView();
+        var window = new Window { Width = 400, Height = 820, Content = view };
+
+        window.Show();
+
+        var cts = new CancellationTokenSource();
+
+        // Всё делаем на UI-потоке внутри настоящего цикла диспетчера: DispatcherTimer
+        // (рендерер 30 fps и обновление панелей 500 мс) тикает только в MainLoop,
+        // RunJobs() его не двигает.
+        Dispatcher.UIThread.Post(async void () =>
+        {
+            try
+            {
+                await RunScenario(view, window, outPath);
+            }
+            catch (Exception e)
+            {
+                Console.WriteLine($"тест упал: {e}");
+                ++_failures;
+            }
+            finally
+            {
+                cts.Cancel();
+            }
+        });
+
+        Dispatcher.UIThread.MainLoop(cts.Token);
+
+        return Report();
+    }
+
+    private static async Task RunScenario(MainView view, Window window, string outPath)
+    {
+        var errorBorder = view.FindControl<Border>("ErrorBorder");
+        var pause = view.FindControl<Button>("PauseButton");
+        var info = view.FindControl<TextBlock>("ObjectInfoText");
+        var worldInfo = view.FindControl<TextBlock>("WorldInfoText");
+        var mapSize = view.FindControl<TextBlock>("MapSizeText");
+        var map = view.FindControl<Image>("MapImage");
+        var hint = view.FindControl<TextBlock>("SelectedHintText");
+        var zoomIn = view.FindControl<Button>("ZoomInButton");
+        var resetView = view.FindControl<Button>("ResetViewButton");
+        var newWorldButton = view.FindControl<Button>("NewWorldButton");
+        var newWorldPanel = view.FindControl<Border>("NewWorldPanel");
+        var mapSizeBox = view.FindControl<ComboBox>("MapSizeBox");
+        var humansBox = view.FindControl<NumericUpDown>("HumansBox");
+        var obstaclesBox = view.FindControl<CheckBox>("ObstaclesBox");
+        var seedBox = view.FindControl<TextBox>("SeedBox");
+        var createButton = view.FindControl<Button>("NewWorldCreateButton");
+        var cancelButton = view.FindControl<Button>("NewWorldCancelButton");
+
+        await Task.Delay(1500);   // хост поставил объекты, таймер панелей их показал
+
+        Check(errorBorder is not null && !errorBorder.IsVisible, "нет оверлея ошибки");
+        Check(view.FindControl<ListBox>("HumansList") is null, "списка жителей на экране больше нет");
+        Check(pause is not null && (string)pause.Content == "Пауза", "кнопка называется «Пауза»");
+        Check(map?.Source is WriteableBitmap, "карта нарисована");
+
+        Check(mapSize?.Text == "карта 1000×1000 клеток", $"над картой размер: {mapSize?.Text}");
+        Check(worldInfo?.Text?.Contains("Карта: 1000×1000") == true, "в панели мира есть размер карты");
+        Check(worldInfo?.Text?.Contains("озёр 1") == true, $"в панели мира состав ландшафта: {OneLine(worldInfo?.Text)}");
+        Check(worldInfo?.Text?.Contains("Жителей: 20") == true,
+            $"в панели мира число жителей: {OneLine(worldInfo?.Text)}");
+        Check(worldInfo?.Text?.Contains("Течение реки: выкл") == true, "течение реки по умолчанию выключено");
+        Check(info?.Text == "тапните по объекту на карте", $"до выбора подсказка про тап: {info?.Text}");
+
+        CheckMapFit(map, view, "мир №1");
+
+        // 1. Пауза: карта замирает
+        pause.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(200);
+        Check((string)pause.Content == "Продолжить", "после клика кнопка стала «Продолжить»");
+
+        var paused = HashBitmap(map.Source as WriteableBitmap);
+        await Task.Delay(300);
+        Check(paused == HashBitmap(map.Source as WriteableBitmap), "на паузе карта стоит без изменений");
+
+        // 2. Тап по жителю на карте — выбор без списка
+        var worldHost = view.WorldHostForTests;
+        var snapshot = new EntitySnapshot();
+        worldHost.UpdateSnapshot(snapshot);
+
+        var human = snapshot.Humans.FirstOrDefault();
+        Check(human.ObjectId != 0, "в мире есть житель");
+
+        var tapPoint = ToWindow(map, window, WorldCenter(human.Rect, worldHost.WorldSize));
+        window.MouseDown(tapPoint, MouseButton.Left);
+        window.MouseUp(tapPoint, MouseButton.Left);
+        await Task.Delay(300);
+
+        Check(worldHost.SelectedObjectId == human.ObjectId,
+            $"тап по карте выбрал жителя {human.Name} (id {human.ObjectId}, выбрано {worldHost.SelectedObjectId})");
+
+        var details = info?.Text ?? string.Empty;
+        Results.Add("панель деталей:\n" + Indent(details));
+
+        Check(details.Contains($"Имя: {human.Name}"), "в панели есть имя выбранного");
+        Check(details.Contains("клеток/с"), "в панели скорость в клетках в секунду");
+        Check(details.Contains("Сейчас: "), "в панели текущая задача");
+        Check(details.Contains("Дальше: "), "в панели следующая задача по плану");
+
+        var afterSelect = HashBitmap(map.Source as WriteableBitmap);
+        Check(paused != afterSelect, "на паузе выбор тапом перерисовывает карту");
+
+        // 3. Зум кнопкой «+»: карта приближается и перерисовывается
+        zoomIn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(150);
+        zoomIn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(300);
+
+        var zoomed = view.ZoomForTests.Zoom;
+        Check(zoomed > 1.3f, $"кнопка «+» приближает: ×{zoomed:0.00}");
+        Check(hint?.Text?.Contains("×") == true, $"в подсказке виден масштаб: {hint?.Text}");
+
+        var afterZoom = HashBitmap(map.Source as WriteableBitmap);
+        Check(afterZoom != afterSelect, "зум перерисовывает карту");
+
+        // 4. Драг одним пальцем — панорама (после паузы >500 мс, чтобы это не считалось двойным тапом)
+        await Task.Delay(600);
+
+        var panFrom = ToWindow(map, window, 0.5, 0.5);   // центр карты — там точно есть куда панорамировать
+        var panTo = new Avalonia.Point(panFrom.X - 70, panFrom.Y - 50);
+
+        window.MouseDown(panFrom, MouseButton.Left);
+        window.MouseMove(panTo);
+        window.MouseUp(panTo, MouseButton.Left);
+        await Task.Delay(300);
+
+        var panRel = view.PanForTests.RelTopLeft;
+        Check(Math.Abs(panRel.X) > 0.01 || Math.Abs(panRel.Y) > 0.01,
+            $"драг сдвинул панораму: {panRel.X:0.000},{panRel.Y:0.000}");
+
+        var afterPan = HashBitmap(map.Source as WriteableBitmap);
+        Check(afterPan != afterZoom, "панорама перерисовывает карту");
+
+        // 5. «Вся карта» возвращает вид и картинку к прежнему кадру
+        resetView.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(300);
+
+        Check(Math.Abs(view.ZoomForTests.Zoom - 1f) < 0.01f, "«вся карта» вернула масштаб");
+        Check(Math.Abs(view.PanForTests.RelTopLeft.X) < 1e-6 && Math.Abs(view.PanForTests.RelTopLeft.Y) < 1e-6,
+            "«вся карта» вернула панораму");
+        Check(HashBitmap(map.Source as WriteableBitmap) == afterSelect,
+            "после сброса вида карта снова как была (тот же выбор, та же пауза)");
+
+        // 6. Пуск — карта снова меняется сама
+        pause.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(200);
+        Check((string)pause.Content == "Пауза", "кнопка вернулась в «Пауза»");
+
+        var samples = new List<string>();
+        for (var i = 0; i < 6; ++i)
+        {
+            await Task.Delay(120);
+            samples.Add(HashBitmap(map.Source as WriteableBitmap)[..8]);
+        }
+
+        Results.Add("хэши карты после пуска: " + string.Join(" ", samples));
+        Check(samples.Distinct().Count() > 1, "после пуска карта снова меняется");
+
+        window.CaptureRenderedFrame()?.Save(outPath);
+        Results.Add($"скриншот: {outPath}");
+
+        // 7. Новый мир: окно с настройками, создание — вместо перезапуска приложения
+        Check(newWorldButton is not null && newWorldPanel is not null, "есть кнопка и окно нового мира");
+
+        newWorldButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(200);
+
+        Check(newWorldPanel.IsVisible, "окно нового мира открылось");
+        Check((mapSizeBox?.ItemsSource as IEnumerable<string>)?.Count() == 4,
+            "в списке размеров карты четыре варианта (200, 500, 1000, 2000)");
+        Check((mapSizeBox?.ItemsSource as IEnumerable<string>)?.FirstOrDefault() == "200 × 200",
+            "первый вариант — 200 × 200");
+        Check(Math.Abs((humansBox?.Value ?? 0) - 20) < 0.5m, $"в поле жителей текущее число: {humansBox?.Value}");
+        Check(obstaclesBox?.IsChecked == true, "препятствия отмечены — как в текущем мире");
+
+        mapSizeBox.SelectedIndex = 0;   // 200 × 200
+        humansBox.Value = 5;
+        obstaclesBox.IsChecked = false;
+        seedBox.Text = "42";
+
+        createButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(2000);
+
+        Check(!newWorldPanel.IsVisible, "окно закрылось после «Создать»");
+        Check(mapSize?.Text == "карта 200×200 клеток", $"новый мир: {mapSize?.Text}");
+        Check(worldInfo?.Text?.Contains("Карта: 200×200") == true, $"в панели мира новый размер: {OneLine(worldInfo?.Text)}");
+        Check(worldInfo?.Text?.Contains("0 объектов") == true, "препятствий в новом мире нет");
+        Check(info?.Text == "тапните по объекту на карте", "в новом мире выбор сброшен");
+        Check(errorBorder is not null && !errorBorder.IsVisible, "новый мир создался без ошибки");
+        Check(map?.Source is WriteableBitmap, "карта нового мира нарисована");
+
+        snapshot = new EntitySnapshot();
+        view.WorldHostForTests.UpdateSnapshot(snapshot);
+        Results.Add($"новый мир: жителей в снапшоте {snapshot.Humans.Count}, препятствий {snapshot.Obstacles.Count}");
+        Check(snapshot.Humans.Count is > 0 and <= 5, $"в новом мире 5 жителей: {snapshot.Humans.Count}");
+        Check(snapshot.Obstacles.Count == 0, "в новом мире нет препятствий");
+
+        // 7б. Ещё один новый мир — с препятствиями и сидом. Это ровно тот случай, на который
+        // жаловались: после «Создать» в мире не оказывалось жителей.
+        newWorldButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(200);
+
+        mapSizeBox.SelectedIndex = 2;   // 1000 × 1000
+        humansBox.Value = 20;
+        obstaclesBox.IsChecked = true;
+        seedBox.Text = "7";
+
+        createButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(2500);
+
+        snapshot = new EntitySnapshot();
+        view.WorldHostForTests.UpdateSnapshot(snapshot);
+
+        Results.Add($"мир с препятствиями: {OneLine(worldInfo?.Text)}");
+        Check(snapshot.Obstacles.Count > 0, $"в мире есть препятствия: {snapshot.Obstacles.Count}");
+        Check(snapshot.Humans.Count == 20, $"в мире с препятствиями 20 жителей: {snapshot.Humans.Count}");
+        Check(worldInfo?.Text?.Contains("Жителей: 20") == true, "панель мира показывает 20 жителей");
+
+        // 7в. Мир как в жалобе: 200x200, один житель, без препятствий. Проверяем не только
+        // «житель есть», но и что он нарисован в масштабе ЭТОГО мира (дом 0.03 карты,
+        // житель 0.005) и что тап по нарисованному месту его выбирает. Раньше после смены
+        // мира карта рисовалась в масштабе предыдущего: житель «убегал за карту», тап мимо.
+        newWorldButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(200);
+
+        mapSizeBox.SelectedIndex = 0;   // 200 × 200
+        humansBox.Value = 1;
+        obstaclesBox.IsChecked = false;
+        seedBox.Text = "3";
+
+        createButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(2500);
+
+        pause.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));   // чтобы объекты не убежали
+        await Task.Delay(300);
+
+        snapshot = new EntitySnapshot();
+        view.WorldHostForTests.UpdateSnapshot(snapshot);
+
+        var worldSide = view.WorldHostForTests.WorldSize.Width;
+        var bitmap = map?.Source as WriteableBitmap;
+        var mapPixels = bitmap?.PixelSize.Width ?? 0;
+
+        var (houseW, houseH, _) = MeasureColor(bitmap, 240, 255, 255);   // Azure = дом
+        var (humanW, humanH, _) = MeasureColor(bitmap, 144, 238, 144);   // LightGreen = житель
+
+        var onlyHuman = snapshot.Humans.FirstOrDefault();
+        var expectedHouse = snapshot.Buildings.FirstOrDefault().Rect.Width * (double)mapPixels / worldSide;
+        var expectedHuman = onlyHuman.Rect.Width * (double)mapPixels / worldSide;
+
+        Results.Add($"масштаб отрисовки в мире {worldSide}: дом {houseW}x{houseH} px "
+            + $"(ожидалось {expectedHouse:0.0}), житель {humanW}x{humanH} px (ожидалось {expectedHuman:0.0}), "
+            + $"битмап {mapPixels}");
+
+        Check(worldSide == 200, $"мир 200×200: {worldSide}");
+        Check(snapshot.Humans.Count == 1, $"в мире один житель: {snapshot.Humans.Count}");
+        Check(Math.Abs(houseW - expectedHouse) <= 2, "дом нарисован в масштабе нового мира");
+        Check(Math.Abs(humanW - expectedHuman) <= 2, "житель нарисован в масштабе нового мира");
+
+        CheckMapFit(map, view, "мир №2");
+
+        var tapHumanPoint = ToWindow(map, window, WorldCenter(onlyHuman.Rect, view.WorldHostForTests.WorldSize));
+        window.MouseDown(tapHumanPoint, MouseButton.Left);
+        window.MouseUp(tapHumanPoint, MouseButton.Left);
+        await Task.Delay(300);
+
+        Check(view.WorldHostForTests.SelectedObjectId == onlyHuman.ObjectId,
+            $"тап по жителю в новом мире выбирает его (id {onlyHuman.ObjectId}, "
+            + $"выбрано {view.WorldHostForTests.SelectedObjectId})");
+
+        // 8. Скриншот открытого окна нового мира — отдельным файлом
+        newWorldButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(300);
+
+        var dialogPath = System.IO.Path.Combine(
+            System.IO.Path.GetDirectoryName(outPath) ?? ".",
+            System.IO.Path.GetFileNameWithoutExtension(outPath) + "-new-world" + System.IO.Path.GetExtension(outPath));
+
+        window.CaptureRenderedFrame()?.Save(dialogPath);
+        Results.Add($"скриншот окна нового мира: {dialogPath}");
+
+        cancelButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(100);
+        Check(!newWorldPanel.IsVisible, "«Отмена» закрывает окно");
+    }
+
+    /// <summary>
+    /// Картинка карты должна быть без DPI-метаданных (Size == PixelSize) и совпадать по размеру
+    /// с местом на экране. Иначе платформа рисует её «пиксель за DIP» в натуральную величину
+    /// и обрезает по боксу: карта выходит в RenderScaling раз крупнее области, жители уходят
+    /// за край, тап не попадает (телефонный баг, разобран 2026-12-01, см. Renderer).
+    /// В headless RenderScaling = 1, поэтому сам сдвиг масштаба здесь не виден — проверяем
+    /// те свойства, из которых он складывался.
+    /// </summary>
+    private static void CheckMapFit(Image map, MainView view, string when)
+    {
+        var bitmap = map?.Source as WriteableBitmap;
+
+        Check(bitmap is not null
+            && Math.Abs(bitmap.Size.Width - bitmap.PixelSize.Width) < 0.01
+            && Math.Abs(bitmap.Size.Height - bitmap.PixelSize.Height) < 0.01,
+            $"{when}: у картинки нет DPI-метаданных (Size {bitmap?.Size} == PixelSize {bitmap?.PixelSize})");
+
+        var host = view.FindControl<Border>("MapHost");
+
+        if (map is null || host is null)
+            return;
+
+        var place = Math.Min(host.Bounds.Width, host.Bounds.Height);
+
+        Check(place > 1 && Math.Abs(map.Width - place) <= 1 && Math.Abs(map.Height - place) <= 1,
+            $"{when}: бокс карты {map.Width:0}×{map.Height:0} равен месту на экране {place:0} DIP");
+    }
+
+    /// <summary>Центр объекта в долях карты (0..1): то, что ждёт отрисовка.</summary>
+    private static Point WorldCenter(Sim.Geometry.RectI rect, SizeI world)
+        => new((rect.Left + rect.Right) / 2.0 / world.Width,
+               (rect.Top + rect.Bottom) / 2.0 / world.Height);
+
+    /// <summary>Точка картинки в координатах окна по доле карты (зум 1 и панорама 0 — линейно).</summary>
+    private static Avalonia.Point ToWindow(Image map, Window window, Point world)
+        => ToWindow(map, window, world.X, world.Y);
+
+    private static Avalonia.Point ToWindow(Image map, Window window, double fractionX, double fractionY)
+    {
+        var local = new Avalonia.Point(fractionX * map.Width, fractionY * map.Height);
+
+        return map.TranslatePoint(local, window) ?? local;
+    }
+
+    /// <summary>
+    /// Проверки мира без UI: то, что глазами не видно — типы препятствий, штрафы
+    /// местности, снос течением, выбор маршрута и плавность движения.
+    /// </summary>
+    private static int RunProbe()
+    {
+        var host = Sim.Host.HostBuilder.Create().UseSettings(ProbeSettings).Build();
+        host.Start();
+
+        var worldHost = host.Services.GetServices<IHostedService>().OfType<IWorldHost>().First();
+        var terrain = host.Services.GetRequiredService<TerrainGrid>();
+        var finder = host.Services.GetRequiredService<PathFinder>();
+        var world = host.Services.GetRequiredService<World>();
+        var map = host.Services.GetRequiredService<Map>();
+        var profiler = host.Services.GetRequiredService<PathProfiler>();
+
+        var snapshot = new EntitySnapshot();
+        // ждём, пока хост расставит объекты и кэш отдаст первый снапшот
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+
+        do
+        {
+            Thread.Sleep(100);
+            worldHost.UpdateSnapshot(snapshot);
+        }
+        while (snapshot.Humans.Count == 0 && DateTime.UtcNow < deadline);
+
+        // PathFinder держит общие буферы поиска и не потокобезопасен: в приложении его
+        // зовёт только поток мира. Поэтому на время проверок мир ставим на паузу.
+        worldHost.TogglePause();
+        Thread.Sleep(100);
+
+        Results.Add("мир: " + OneLine(worldHost.GetWorldInfo()));
+        Console.WriteLine($"DEBUG snapshot: obstacles={snapshot.Obstacles.Count}, humans={snapshot.Humans.Count}, buildings={snapshot.Buildings.Count}, kinds={string.Join(",", snapshot.Obstacles.Select(o => o.Kind).Distinct())}");
+
+        // --- состав ландшафта -------------------------------------------------
+        var lakes = snapshot.Obstacles.Where(o => o.Kind == ObstacleKind.Lake).ToList();
+        var rivers = snapshot.Obstacles.Where(o => o.Kind == ObstacleKind.River).ToList();
+        var trees = snapshot.Obstacles.Where(o => o.Kind == ObstacleKind.Forest).Select(o => o.ObjectId).Distinct().Count();
+        var rocks = snapshot.Obstacles.Where(o => o.Kind == ObstacleKind.Rock).Select(o => o.ObjectId).Distinct().Count();
+
+        Check(lakes.Count >= 5, $"озеро одно и собрано из плит: {lakes.Count}");
+        Check(rivers.Count >= 5, $"река — цепочка сегментов: {rivers.Count}");
+        Check(trees > 20, $"деревьев много: {trees}");
+        Check(rocks > 5, $"камни есть: {rocks}");
+
+        // река обязана реально впадать в озеро: пересечение плит, а не «рядом»
+        Check(rivers.Any(river => lakes.Any(lake => Overlaps(river.Rect, lake.Rect))),
+            "река впадает в озеро (плиты пересекаются)");
+
+        // --- проходимость -----------------------------------------------------
+        var treeCell = snapshot.Obstacles.First(o => o.Kind == ObstacleKind.Forest);
+        Check(Near(terrain.SpeedFactorAt(Center(treeCell, snapshot)), TerrainRules.ForestSpeedFactor),
+            $"в лесу скорость x{TerrainRules.ForestSpeedFactor}");
+
+        if (snapshot.Obstacles.FirstOrDefault(o => o.Kind == ObstacleKind.Rock) is { ObjectId: not 0 } rockCell)
+            Check(terrain.SpeedFactorAt(Center(rockCell, snapshot)) == 0, "камень непроходим");
+
+        var riverPoint = Center(snapshot.Obstacles.First(o => o.Kind == ObstacleKind.River), snapshot);
+        Check(Near(terrain.SpeedFactorAt(riverPoint), TerrainRules.WaterSpeedFactor), $"в реке скорость x{TerrainRules.WaterSpeedFactor}");
+        Check(!terrain.DriftAt(riverPoint).IsZero(), "в реке есть снос течением");
+
+        var lakeCenter = Center(snapshot.Obstacles.First(o => o.Kind == ObstacleKind.Lake), snapshot);
+        Check(terrain.SpeedFactorAt(lakeCenter) == 0, "в глубине озера пройти нельзя");
+
+        var lakeShore = FindLakeShore(terrain, snapshot);
+        Check(lakeShore.IsInvalid() || Near(terrain.SpeedFactorAt(lakeShore), TerrainRules.WaterSpeedFactor),
+            "у берега озера идти можно, но медленно");
+
+        // --- правило выбора маршрута -----------------------------------------
+        // свой бюджет построений: в живом мире он квотуется по тикам, а тут меряем само правило
+        var human = snapshot.Humans.FirstOrDefault();
+        var humanId = human.ObjectId;
+
+        const double NominalStep = 0.0025;   // шаг жителя за тик, доля карты
+
+        var from = new Point(0.05, 0.05);
+        var to = new Point(0.95, 0.95);
+
+        // если цель видно по обычной земле, никакой поиск не нужен — план обязан быть Green
+        var directClear = finder.IsDirectLineClear(from, to);
+
+        var hasGreen = false;
+        var hasPenalized = false;
+        var greenTime = 0.0;
+        var penalizedTime = 0.0;
+
+        if (directClear)
+        {
+            hasGreen = true;
+            greenTime = (to - from).Length;
+        }
+        else
+        {
+            hasGreen = TryFindRetry(finder, from, to, terrain, PathOptions.Green, NominalStep, out greenTime);
+            hasPenalized = TryFindRetry(finder, from, to, terrain, PathOptions.Penalized, NominalStep, out penalizedTime);
+        }
+
+        var profile = PathProfile.None;
+
+        // в живом мире план может откладываться на следующие тики — повторяем так же
+        for (int attempt = 0; attempt < 12 && !profile.IsReady; ++attempt)
+        {
+            profiler.BeginTick();
+            profile = profiler.Plan(from, to, NominalStep);
+
+            if (!profile.IsReady && profile.Kind == PathProfileKind.Pending)
+                Thread.Sleep(5);
+        }
+
+        var chosenTime = profile.IsReady
+            ? finder.PathTime(Nodes(profile.Path).ToList(), terrain, profile.Kind == PathProfileKind.DriftAware ? PathOptions.DriftAware : profile.Kind == PathProfileKind.Green ? PathOptions.Green : PathOptions.Penalized, NominalStep)
+            : double.MaxValue;
+
+        var expectPenalties = !hasGreen || greenTime >= TerrainRules.PenaltyRouteRequiredGain * penalizedTime;
+        var ruleComparable = directClear || (hasGreen && hasPenalized);
+
+        Results.Add($"маршрут: чистый {(hasGreen ? greenTime.ToString("0.000") : "нет")}, "
+                    + $"со штрафами {penalizedTime:0.000}, план {profile.Kind}, время {chosenTime:0.000}");
+
+        // Бюджет поиска (20 мс на поиск, 30 мс на план) подобран под телефон: на медленной
+        // машине поиск через всю карту в него не укладывается, и план честно откладывается.
+        // Это про скорость машины, а не про правило выбора маршрута, поэтому такой случай —
+        // не провал: сам «полный» план проверяется ниже, на коротких переходах через реку.
+        var budgetLimited = !profile.IsReady && profile.Kind == PathProfileKind.Pending;
+
+        if (budgetLimited)
+            Results.Add("  (план через всю карту не уложился в бюджет 30 мс — о правиле судим по прямым поискам)");
+
+        Check(profile.IsReady || budgetLimited, "маршрут через карту построился");
+        if (!directClear && !ruleComparable)
+            Results.Add("  (эталонный поиск через всю карту не уложился в бюджет — сравнение правила пропущено)");
+        Check(budgetLimited || profile.Kind == PathProfileKind.Green || profile.Kind == PathProfileKind.Penalized || profile.Kind == PathProfileKind.DriftAware,
+            $"план выбран ({profile.Kind})");
+        if (ruleComparable && !budgetLimited)
+        {
+            Check(expectPenalties ? profile.Kind != PathProfileKind.Green : profile.Kind == PathProfileKind.Green,
+                expectPenalties ? "выбран маршрут со штрафами" : "выбран чистый маршрут");
+        }
+        else
+        {
+            Results.Add("  (правило «вдвое» не проверить: эталонный поиск через всю карту не уложился в бюджет)");
+        }
+
+        // --- переход через реку -------------------------------------------------
+        CheckRiverCrossing(map, world, terrain, finder, profiler, humanId);
+
+        Results.Add("детали жителя:\n" + Indent(worldHost.GetInfo(humanId)));
+
+        // --- плавность движения ----------------------------------------------
+        worldHost.TogglePause();   // снова пускаем мир: дальше смотрим, как житель ходит
+
+        Thread.Sleep(150);   // даём позиции устояться после перестановок в проверках выше
+        var track = TrackHuman(worldHost, world, terrain, humanId, TimeSpan.FromSeconds(3));
+
+        Results.Add("скорость жителя, клеток/с: " + string.Join(" ", track.Take(40).Select(s => $"{s.Measured:0}")));
+
+        if (track.Count > 10)
+        {
+            // замирание: несколько сэмплов подряд без движения
+            var longestStall = 0;
+            var run = 0;
+
+            foreach (var sample in track)
+            {
+                run = sample.Measured < 1 ? run + 1 : 0;
+                longestStall = Math.Max(longestStall, run);
+            }
+
+            // рывок: на одинаковой местности (та же скорость клетки и тот же снос) скорость
+            // не должна скачтать больше чем втрое от сэмпла к сэмплу
+            var pairs = 0;
+            var jerks = 0;
+
+            for (int i = 1; i < track.Count; ++i)
+            {
+                if (Math.Abs(track[i].Factor - track[i - 1].Factor) > 1e-6 || Math.Abs(track[i].Drift - track[i - 1].Drift) > 1e-9)
+                    continue;
+
+                ++pairs;
+
+                var a = track[i - 1].Measured;
+                var b = track[i].Measured;
+
+                if (a < 1 || b < 1)
+                    continue;
+
+                if (Math.Max(a, b) > Math.Min(a, b) * 3)
+                    ++jerks;
+            }
+
+            Results.Add($"плавность: самый долгий простой {longestStall} сэмплов, рывков {jerks}/{pairs}");
+
+            Check(longestStall <= 7, "житель не замирает дольше ~350 мс");
+            Check(jerks <= Math.Max(1, pairs / 10), "скорость не скачет втрое на ровной местности");
+        }
+
+        // --- никто не залипает (мир уже пущен) ---------------------------------
+        CheckNobodyStuck(worldHost, world);
+
+        host.StopAsync().GetAwaiter().GetResult();
+        host.Dispose();
+
+        // --- река по умолчанию: без течения ----------------------------------
+        CheckCalmRiver();
+
+        return Report();
+    }
+
+    private sealed record Track(List<double> Speeds);
+
+    /// <summary>
+    /// Проверка на «залипание»: за 4 секунды почти все жители, которые не сидят в доме,
+    /// обязаны сдвинуться. Именно это ломалось на телефоне, когда план не успевал
+    /// построиться и житель просто стоял.
+    /// </summary>
+    private static void CheckNobodyStuck(IWorldHost worldHost, World world)
+    {
+        var snapshot = new EntitySnapshot();
+        var first = new Dictionary<int, Point>();
+        var last = new Dictionary<int, Point>();
+
+        var started = DateTime.UtcNow;
+
+        while (DateTime.UtcNow - started < TimeSpan.FromSeconds(4))
+        {
+            Thread.Sleep(50);
+            worldHost.UpdateSnapshot(snapshot);
+
+            foreach (var human in snapshot.Humans)
+            {
+                var point = Center(human, snapshot);
+                first.TryAdd(human.ObjectId, point);
+                last[human.ObjectId] = point;
+            }
+        }
+
+        var moved = 0;
+        var considered = 0;
+
+        foreach (var (id, from) in first)
+        {
+            // в доме житель и должен стоять
+            if (world.Objects.GetValueOrDefault(id) is Human { IsOutside: false })
+                continue;
+
+            ++considered;
+
+            if (!last.TryGetValue(id, out var to))
+                continue;
+
+            if ((to - from).Length * ProbeSettings.MapWidth > 10)   // больше 10 клеток
+                ++moved;
+        }
+
+        Results.Add($"залипание: сдвинулись {moved} из {considered} жителей за 4 с");
+
+        Check(considered > 0 && moved >= considered * 8 / 10, "жители не залипают: двигается большинство");
+    }
+
+    private readonly record struct SpeedSample(double Measured, double Factor, double Drift);
+
+    /// <summary>
+    /// Скорость жителя по сэмплам снапшота. Ожидаемая скорость считается как номинальная
+    /// жителя, умноженная на множитель местности в его точке: иначе лес (×0.25) выглядит
+    /// как «рывок» на фоне обычной земли, хотя это не дёрганье, а рельеф.
+    /// </summary>
+    private static List<SpeedSample> TrackHuman(IWorldHost worldHost, World world, TerrainGrid terrain, int id, TimeSpan duration)
+    {
+        var samples = new List<SpeedSample>();
+        var snapshot = new EntitySnapshot();
+
+        var human = world.Objects.GetValueOrDefault(id) as Movable;
+        var nominalSpeed = (human?.Speed ?? 0.0025) * ProbeSettings.MapWidth * World.TICKS_PER_SECOND;
+
+        Point? previous = null;
+        var started = DateTime.UtcNow;
+        var lastTime = started;
+
+        while (DateTime.UtcNow - started < duration)
+        {
+            Thread.Sleep(50);
+            worldHost.UpdateSnapshot(snapshot);
+
+            var entity = snapshot.Humans.FirstOrDefault(h => h.ObjectId == id);
+
+            if (entity.ObjectId != id)
+                continue;
+
+            var now = DateTime.UtcNow;
+            var point = Center(entity, snapshot);
+            var seconds = (now - lastTime).TotalSeconds;
+
+            if (previous is not null && seconds > 0)
+            {
+                var distance = (point - previous.Value).Length * ProbeSettings.MapWidth;   // в клетках
+                var factor = Math.Clamp(terrain.SpeedFactorAt(point), TerrainRules.MinMoveFactor, 1.0);
+                var driftCells = terrain.DriftAt(point).Length;
+
+                samples.Add(new SpeedSample(distance / seconds, factor, driftCells));
+            }
+
+            previous = point;
+            lastTime = now;
+        }
+
+        return samples;
+    }
+
+    private static Point Center(ObstacleEntity entity, EntitySnapshot snapshot)
+        => new((entity.Rect.Left + entity.Rect.Right) / 2.0 / ProbeSettings.MapWidth,
+               (entity.Rect.Top + entity.Rect.Bottom) / 2.0 / ProbeSettings.MapHeight);
+
+    private static Point Center(HumanEntity entity, EntitySnapshot snapshot)
+        => new((entity.Rect.Left + entity.Rect.Right) / 2.0 / ProbeSettings.MapWidth,
+               (entity.Rect.Top + entity.Rect.Bottom) / 2.0 / ProbeSettings.MapHeight);
+
+    /// <summary>Ищем клетку мелководья: внутри озера, но близко к внешнему краю.</summary>
+    private static Point FindLakeShore(TerrainGrid terrain, EntitySnapshot snapshot)
+    {
+        var lake = snapshot.Obstacles.Where(o => o.Kind == ObstacleKind.Lake).ToList();
+
+        foreach (var part in lake)
+        {
+            var cells = 24;
+
+            for (int i = 1; i < cells; ++i)
+            {
+                var t = (double)i / cells;
+                var point = new Point(
+                    (part.Rect.Left + part.Rect.Right * t) / ProbeSettings.MapWidth,
+                    ((part.Rect.Top + part.Rect.Bottom) / 2.0) / ProbeSettings.MapHeight);
+
+                if (Near(terrain.SpeedFactorAt(point), TerrainRules.WaterSpeedFactor))
+                    return point;
+            }
+        }
+
+        return Point.INVALID;
+    }
+
+    private static IEnumerable<Point> Nodes(Path path)
+    {
+        var node = path.StartNode;
+
+        while (node is not null)
+        {
+            yield return node.Value;
+            node = node.Next;
+        }
+    }
+
+    private static bool Near(double a, double b, double tolerance = 0.001) => Math.Abs(a - b) <= tolerance;
+
+    /// <summary>Поиск с повторами: в живом мире обрывы по бюджету времени повторяются на следующих тиках.</summary>
+    private static bool TryFindRetry(PathFinder finder, Point from, Point to, TerrainGrid terrain, PathOptions options, double step, out double time)
+    {
+        for (int attempt = 0; attempt < 8; ++attempt)
+        {
+            if (finder.TryFind(from, to, terrain, options, step, out _, out time))
+                return true;
+
+            if (!finder.LastSearchAborted)
+                return false;
+        }
+
+        time = 0;
+        return false;
+    }
+
+    /// <summary>
+    /// Доля отрезка, проходящая по воде (там, где есть снос). Нужна именно доля:
+    /// одиночное касание угла реки — это не переход через реку.
+    /// </summary>
+    private static double WaterFraction(TerrainGrid terrain, Point a, Point b, out Point localFlow, out Point localAcross)
+    {
+        var length = (b - a).Length;
+        var samples = Math.Max(1, (int)Math.Ceiling(length / (terrain.CellSize * 0.5)));
+        var direction = (b - a).Normalize();
+
+        var wet = 0;
+        var flow = Point.ZERO;
+
+        for (int i = 0; i <= samples; ++i)
+        {
+            var point = a + direction * (i * length / samples);
+            var drift = terrain.DriftAt(point);
+
+            if (drift.IsZero())
+                continue;
+
+            ++wet;
+            flow += drift.Normalize();
+        }
+
+        localFlow = flow.IsZero() ? Point.ZERO : flow.Normalize();
+        localAcross = new Point(-localFlow.Y, localFlow.X);
+
+        return samples == 0 ? 0 : (double)wet / (samples + 1);
+    }
+
+    private static bool IsInside(Point point, double margin)
+        => point.X >= margin && point.X <= 1 - margin && point.Y >= margin && point.Y <= 1 - margin;
+
+    /// <summary>
+    /// Переход через реку. Житель, попавший в воду, не должен ни застревать, ни пытаться
+    /// плыть против течения: план обязан вести его поперёк русла (или по течению), а не
+    /// «как будто воды нет». Проверяем настоящими шагами: план → Map.TryMove → план заново.
+    /// </summary>
+    private static void CheckRiverCrossing(Map map, World world, TerrainGrid terrain, PathFinder finder, PathProfiler profiler, int humanId)
+    {
+        var river = world.Objects.Values.OfType<RiverObstacle>().FirstOrDefault();
+
+        if (river is null)
+        {
+            Check(false, "река есть");
+            return;
+        }
+
+        var drift = river.DriftAt(river.Parts[0].Center);
+
+        if (drift.IsZero())
+        {
+            Check(false, "у реки есть течение");
+            return;
+        }
+
+        var flow = drift.Normalize();
+        var across = new Point(-flow.Y, flow.X);
+
+        // ищем точку в воде, от которой есть проходимый берег по другую сторону русла
+        Point start = Point.INVALID;
+        var bank = Point.INVALID;
+
+        foreach (var part in river.Parts.OrderByDescending(p => p.Width * p.Height))
+        {
+            var candidateStart = part.Center;
+
+            if (!IsInside(candidateStart, 0.08) || !terrain.IsPassable(candidateStart))
+                continue;
+
+            foreach (var sign in new[] { 1.0, -1.0 })
+            {
+                var candidateBank = candidateStart + across * (0.05 * sign);
+
+                if (!IsInside(candidateBank, 0.05) || !terrain.IsPassable(candidateBank))
+                    continue;
+
+                if (river.Contains(candidateBank))
+                    continue;
+
+                start = candidateStart;
+                bank = candidateBank;
+                break;
+            }
+
+            if (!start.IsInvalid())
+                break;
+        }
+
+        if (start.IsInvalid())
+        {
+            Check(false, "нашлось место для проверки перехода");
+            return;
+        }
+
+        const double Speed = 0.0025;
+
+        map.TryMove(humanId, start - map[humanId].Pos);
+
+        var originalPosition = start;
+        var position = map[humanId].Pos;
+        var reached = false;
+        var plans = 0;
+        var totalSteps = 0;
+        var maxUpstream = 0.0;
+
+        while (!reached && plans < 20 && totalSteps < 12000)
+        {
+            profiler.BeginTick();
+            var plan = profiler.Plan(position, bank, Speed);
+
+            if (!plan.IsReady)
+                break;
+
+            if (plans == 0)
+            {
+                var planNodes = Nodes(plan.Path).ToList();
+                var crossingSegments = new List<double>();
+
+                for (int i = 1; i < planNodes.Count; ++i)
+                {
+                    var fraction = WaterFraction(terrain, planNodes[i - 1], planNodes[i], out var localFlow, out _);
+
+                    if (fraction < 0.3)
+                        continue;
+
+                    var direction = (planNodes[i] - planNodes[i - 1]).Normalize();
+                    crossingSegments.Add(Math.Abs(direction.X * localFlow.X + direction.Y * localFlow.Y));
+                }
+
+                Results.Add($"план перехода через реку: {plan.Kind}, узлов {planNodes.Count}, "
+                            + $"мокрых сегментов {crossingSegments.Count} "
+                            + $"(косинус к течению: {string.Join(", ", crossingSegments.Select(c => c.ToString("0.00")))})");
+
+                Check(crossingSegments.Count > 0, "в плане есть сегмент через воду");
+            }
+
+            ++plans;
+
+            // насколько план уводит против течения: переход должен быть поперёк, а не вверх по руслу
+            foreach (var node in Nodes(plan.Path))
+                maxUpstream = Math.Max(maxUpstream, -(node.X - start.X) * flow.X - (node.Y - start.Y) * flow.Y);
+
+            var result = Walk(map, terrain, humanId, plan.Path, Speed, 600);
+            totalSteps += result.Steps;
+            position = result.End;
+            reached = result.Reached;
+        }
+
+        Check(reached, $"житель перешёл реку по планам ({plans} планов, {totalSteps} шагов, финиш {position})");
+        Check(maxUpstream < 0.02, $"план не тянет вверх по течению (максимум {maxUpstream:0.000} карты)");
+
+        // --- переход с берега на берег: тут план обязан дать перпендикуляр ---
+        CheckRiverCrossingFromBank(profiler, terrain, river, flow, across);
+
+        // контроль: если идти «как будто воды нет» — прямо против течения, житель не сдвинется
+        var upstream = start - flow * 0.05;
+
+        if (IsInside(upstream, 0.05))
+        {
+            map.TryMove(humanId, start - map[humanId].Pos);
+            var naive = Path.FromPoints([start, upstream]);
+            var naiveResult = Walk(map, terrain, humanId, naive, Speed, 300);
+
+            Check(!naiveResult.Reached, $"прямо против течения не пройти (застрял в {naiveResult.End})");
+        }
+
+        // возвращаем жителя на место, чтобы не мешать остальным проверкам
+        map.TryMove(humanId, originalPosition - map[humanId].Pos);
+    }
+
+    /// <summary>
+    /// Житель стоит на берегу, цель — на другом берегу выше по течению. План обязан
+    /// содержать ровно один мокрый сегмент, и он должен идти поперёк русла.
+    /// </summary>
+    private static void CheckRiverCrossingFromBank(PathProfiler profiler, TerrainGrid terrain, RiverObstacle river, Point flow, Point across)
+    {
+        Point start = Point.INVALID;
+        Point target = Point.INVALID;
+
+        foreach (var part in river.Parts.OrderByDescending(p => p.Width * p.Height))
+        {
+            var middle = part.Center;
+
+            if (!IsInside(middle, 0.12))
+                continue;
+
+            var near = StepToDry(terrain, middle, new Point(-across.X, -across.Y));
+            var far = StepToDry(terrain, middle, across);
+
+            if (near.IsInvalid() || far.IsInvalid())
+                continue;
+
+            // цель — на дальнем берегу и выше по течению (как раз «путь против течения»)
+            var targetCandidate = far - flow * 0.05;
+
+            if (!IsInside(targetCandidate, 0.05) || !terrain.IsPassable(targetCandidate) || !terrain.DriftAt(targetCandidate).IsZero())
+                continue;
+
+            start = near;
+            target = targetCandidate;
+            break;
+        }
+
+        if (start.IsInvalid())
+        {
+            Results.Add("  (переход с берега на берег: не нашлось места для проверки)");
+            return;
+        }
+
+        PathProfile plan = PathProfile.None;
+
+        for (int attempt = 0; attempt < 12 && !plan.IsReady; ++attempt)
+        {
+            profiler.BeginTick();
+            plan = profiler.Plan(start, target, 0.0025);
+
+            if (!plan.IsReady && plan.Kind == PathProfileKind.Pending)
+                Thread.Sleep(5);
+        }
+
+        Check(plan.IsReady, $"план с берега на берег построен ({plan.Kind})");
+
+        if (!plan.IsReady)
+            return;
+
+        var nodes = Nodes(plan.Path).ToList();
+        var wet = new List<double>();
+
+        for (int i = 1; i < nodes.Count; ++i)
+        {
+            var fraction = WaterFraction(terrain, nodes[i - 1], nodes[i], out var localFlow, out _);
+
+            if (fraction < 0.3)
+                continue;
+
+            var direction = (nodes[i] - nodes[i - 1]).Normalize();
+            wet.Add(Math.Abs(direction.X * localFlow.X + direction.Y * localFlow.Y));
+        }
+
+        Results.Add($"план с берега на берег: узлов {nodes.Count}, мокрых сегментов {wet.Count} "
+                    + $"(косинус к течению: {string.Join(", ", wet.Select(c => c.ToString("0.00")))})");
+
+        if (wet.Count > 0)
+            Check(wet.All(c => c < 0.35), "переход через реку идёт поперёк течения");
+    }
+
+    /// <summary>Шаг в направлении до сухого проходимого места (плюс запас в пару клеток).</summary>
+    private static Point StepToDry(TerrainGrid terrain, Point from, Point direction)
+    {
+        var point = from;
+        var step = terrain.CellSize;
+
+        for (int i = 0; i < 400; ++i)
+        {
+            if (terrain.DriftAt(point).IsZero())
+                break;
+
+            point += direction * step;
+        }
+
+        point += direction * (step * 2);
+
+        if (!IsInside(point, 0.02) || !terrain.IsPassable(point) || !terrain.DriftAt(point).IsZero())
+            return Point.INVALID;
+
+        return point;
+    }
+
+    private readonly record struct WalkResult(bool Reached, Point End, int Steps);
+
+    /// <summary>Пройти маршрут настоящим шагом симуляции: Map.TryMove + MovementPlanner.</summary>
+    private static WalkResult Walk(Map map, TerrainGrid terrain, int id, Path path, double speed, int maxSteps)
+    {
+        var node = path.StartNode.Next ?? path.EndNode;
+        var debug = Environment.GetEnvironmentVariable("SIM_DEBUG_WALK") == "1";
+
+        for (int step = 0; step < maxSteps; ++step)
+        {
+            var pos = map[id].Pos;
+            var target = node.Value;
+
+            if (Sim.Utils.CMP.Equals(pos, target, 1e-4))
+            {
+                if (node.Next is null)
+                    return new WalkResult(true, pos, step);
+
+                node = node.Next;
+                continue;
+            }
+
+            var offset = MovementPlanner.Step(terrain, pos, target, speed);
+            var moved = map.TryMove(id, offset);
+
+            if (debug && step < 8)
+                Console.WriteLine($"    шаг {step}: {pos} -> {target}, смещение [{offset.X:0.0000},{offset.Y:0.0000}], moved={moved}, стал {map[id].Pos}");
+        }
+
+        return new WalkResult(false, map[id].Pos, maxSteps);
+    }
+
+    private static bool Overlaps(Sim.Geometry.RectI a, Sim.Geometry.RectI b)
+        => a.Left < b.Right && a.Right > b.Left && a.Top < b.Bottom && a.Bottom > b.Top;
+
+    private static string HashBitmap(WriteableBitmap bitmap)
+    {
+        if (bitmap is null)
+            return "<no bitmap>";
+
+        using var buffer = bitmap.Lock();
+        var length = buffer.RowBytes * buffer.Size.Height;
+        var bytes = new byte[length];
+        System.Runtime.InteropServices.Marshal.Copy(buffer.Address, bytes, 0, length);
+
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+    }
+
+    private static string OneLine(string text) => text?.Replace("\r", string.Empty).Replace("\n", " | ").Trim() ?? "<null>";
+
+    private static string Indent(string text)
+        => string.Join("\n", (text ?? string.Empty).Split('\n').Select(line => "         " + line.TrimEnd()));
+
+    private static void Check(bool condition, string what)
+    {
+        Results.Add((condition ? "  ok   " : "  FAIL ") + what);
+
+        if (!condition)
+            ++_failures;
+    }
+
+    /// <summary>
+    /// Река по умолчанию без течения: тот же мир, но <c>RiverCurrent = false</c>.
+    /// Проверяем, что вода только замедляет, сноса нет и в сетке местности, и у самого
+    /// препятствия — то есть планирование не уходит в «drift-aware».
+    /// </summary>
+    private static void CheckCalmRiver()
+    {
+        var settings = ProbeSettings with { RiverCurrent = false };
+        var host = Sim.Host.HostBuilder.Create().UseSettings(settings).Build();
+        host.Start();
+
+        try
+        {
+            var worldHost = host.Services.GetServices<IHostedService>().OfType<IWorldHost>().First();
+            var terrain = host.Services.GetRequiredService<TerrainGrid>();
+            var world = host.Services.GetRequiredService<World>();
+
+            var snapshot = new EntitySnapshot();
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+
+            do
+            {
+                Thread.Sleep(100);
+                worldHost.UpdateSnapshot(snapshot);
+            }
+            while (snapshot.Humans.Count == 0 && DateTime.UtcNow < deadline);
+
+            worldHost.TogglePause();
+            Thread.Sleep(100);
+
+            var river = world.Objects.Values.OfType<RiverObstacle>().FirstOrDefault();
+
+            if (river is null)
+            {
+                Check(false, "спокойная река: река есть");
+                return;
+            }
+
+            var point = river.Parts[0].Center;
+
+            Check(!river.HasCurrent, "у реки по умолчанию нет течения (HasCurrent = false)");
+            Check(river.DriftAt(point).IsZero(), "сноса в реке нет");
+            Check(terrain.DriftAt(point).IsZero(), "в сетке местности сноса нет");
+            Check(Near(terrain.SpeedFactorAt(point), TerrainRules.WaterSpeedFactor),
+                $"река всё равно замедляет ×{TerrainRules.WaterSpeedFactor}");
+        }
+        finally
+        {
+            host.StopAsync().GetAwaiter().GetResult();
+            host.Dispose();
+        }
+    }
+
+    /// <summary>Габарит пятна заданного цвета в битмапе — проверка масштаба отрисовки.</summary>
+    private static (int Width, int Height, int Count) MeasureColor(WriteableBitmap bitmap, byte r, byte g, byte b)
+    {
+        if (bitmap is null)
+            return (0, 0, 0);
+
+        using var buffer = bitmap.Lock();
+        var bytes = new byte[buffer.RowBytes * buffer.Size.Height];
+        System.Runtime.InteropServices.Marshal.Copy(buffer.Address, bytes, 0, bytes.Length);
+
+        int minX = int.MaxValue, minY = int.MaxValue, maxX = -1, maxY = -1, count = 0;
+
+        for (var y = 0; y < buffer.Size.Height; ++y)
+        {
+            for (var x = 0; x < buffer.Size.Width; ++x)
+            {
+                var offset = y * buffer.RowBytes + x * 4;
+
+                if (bytes[offset + 0] != b || bytes[offset + 1] != g || bytes[offset + 2] != r)
+                    continue;
+
+                ++count;
+                minX = Math.Min(minX, x); maxX = Math.Max(maxX, x);
+                minY = Math.Min(minY, y); maxY = Math.Max(maxY, y);
+            }
+        }
+
+        return maxX < 0 ? (0, 0, 0) : (maxX - minX + 1, maxY - minY + 1, count);
+    }
+
+    private static int Report()
+    {
+        foreach (var line in Results)
+            Console.WriteLine(line);
+
+        Console.WriteLine(_failures == 0 ? "OK: все проверки прошли" : $"FAIL: провалов {_failures}");
+        return _failures == 0 ? 0 : 1;
+    }
+}

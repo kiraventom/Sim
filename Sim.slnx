@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Sim.Android/Sim.Android.csproj" />
+    <Project Path="src/Sim.Core/Sim.Core.csproj" />
+    <Project Path="src/Sim.Desktop/Sim.Desktop.csproj" />
+    <Project Path="src/Sim.Ui/Sim.Ui.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/SimHeadless/SimHeadless.csproj" />
+  </Folder>
+</Solution>

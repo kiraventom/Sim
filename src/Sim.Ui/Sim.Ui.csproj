@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Общий UI для платформ: карта, список жителей, панели. Никаких Window/Activity,
+       поэтому одинаково живёт и в Avalonia Android (single view), и в десктопной оболочке. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>SimUi</RootNamespace>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="Avalonia.Skia" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="SkiaSharp" Version="$(SkiaSharpVersion)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Sim.Core/Sim.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- headless-тесты водят настоящий MainView: тап по карте, пан, зум, новый мир -->
+    <InternalsVisibleTo Include="SimHeadless" />
+  </ItemGroup>
+
+</Project>
