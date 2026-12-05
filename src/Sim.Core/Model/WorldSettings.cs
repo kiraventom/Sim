@@ -40,7 +40,8 @@ public record WorldSettings(
     int MapHeight = 2000,
     bool RiverCurrent = false,
     bool Houses = true,
-    double StartHour = DayNight.START_HOUR)
+    double StartHour = DayNight.START_HOUR,
+    double StartSpeed = 1.0)
 {
     /// <summary>Размер эталонного мира: в нём числа объектов в коде выглядят «как есть», в клетках.</summary>
     public const int NOMINAL_SIZE = 1000;

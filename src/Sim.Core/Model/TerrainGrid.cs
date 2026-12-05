@@ -230,11 +230,13 @@ internal sealed class TerrainGrid(Map map, WorldSettings settings) : ICostField
     /// Если из-за сноса житель уехал бы в непроходимое (в глубину озера или в камень),
     /// снос отбрасывается — идти своими ногами всегда можно.
     /// </summary>
-    public Point Apply(Point pos, Point offset)
+    public Point Apply(Point pos, Point offset, double timeScale = 1.0)
     {
         var speed = SpeedFactorAt(pos);
         var walk = offset * Math.Clamp(speed, TerrainRules.MinMoveFactor, 1.0);
-        var drift = DriftAt(pos);
+
+        // снос течением — тоже «за тик», поэтому на высоком темпе он длиннее
+        var drift = DriftAt(pos) * timeScale;
 
         if (drift.IsZero())
             return walk;

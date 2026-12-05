@@ -15,9 +15,9 @@ internal static class MovementPlanner
     /// Шаг в точку <paramref name="target"/>. Возвращает смещение за тик.
     /// Снос, который утащил бы в непроходимое, отбрасывается: своими ногами идти можно всегда.
     /// </summary>
-    public static Point Step(TerrainGrid terrain, Point pos, Point target, double speed)
+    public static Point Step(TerrainGrid terrain, Point pos, Point target, double speed, double timeScale = 1.0)
     {
-        var offset = terrain.Apply(pos, GetDirectOffset(pos, target, speed));
+        var offset = terrain.Apply(pos, GetDirectOffset(pos, target, speed), timeScale);
 
         var toTarget = target - pos;
         var length = toTarget.Length;

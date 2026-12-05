@@ -82,15 +82,19 @@ internal class WanderTask(World world, Map map) : HumanTask(world, map)
 /// </summary>
 internal class RestTask(World world, Map map) : HumanTask(world, map)
 {
-    private int _rested;
+    /// <summary>
+    /// Сколько уже отдохнул — В СЕКУНДАХ.
+    ///
+    /// Было в тиках (`_rested` против `REST_SECONDS · 60`), а это ломается, как только шаг
+    /// мира перестаёт быть 1/60: на ×256 отдых в 30 минут кончился бы за 8 тиков.
+    /// </summary>
+    private double _rested;
     private bool _atHome;
     private bool _resting;
 
     public override string Title => _atHome ? "отдыхает дома" : "отдыхает";
 
     public override HumanActivity Activity => _resting ? HumanActivity.Resting : HumanActivity.Walking;
-
-    private int RestTicks => (int)Math.Round(Needs.REST_SECONDS * World.TICKS_PER_SECOND);
 
     public override Point GetTargetPoint(Human human)
     {
@@ -127,9 +131,11 @@ internal class RestTask(World world, Map map) : HumanTask(world, map)
         if (!_resting)
             return false;
 
-        human.Rest(World.SECONDS_PER_TICK);
+        human.Rest(World.DeltaSeconds);
 
-        if (++_rested < RestTicks)
+        _rested += World.DeltaSeconds;
+
+        if (_rested < Needs.REST_SECONDS)
             return false;
 
         if (!human.IsOutside)
@@ -149,7 +155,8 @@ internal class RestTask(World world, Map map) : HumanTask(world, map)
 /// </summary>
 internal class SleepTask(World world, Map map) : HumanTask(world, map)
 {
-    private int _slept;
+    /// <summary>Сколько уже проспал — в секундах (те же грабли, что в <see cref="RestTask"/>).</summary>
+    private double _slept;
     private bool _asleep;
     private bool _bedSearched;
     private Point? _bed;
@@ -157,8 +164,6 @@ internal class SleepTask(World world, Map map) : HumanTask(world, map)
     public override string Title => _asleep ? "спит" : "идёт спать";
 
     public override HumanActivity Activity => _asleep ? HumanActivity.Sleeping : HumanActivity.Walking;
-
-    private int SleepTicks => (int)Math.Round(Needs.SLEEP_SECONDS * World.TICKS_PER_SECOND);
 
     public override Point GetTargetPoint(Human human)
     {
@@ -203,9 +208,11 @@ internal class SleepTask(World world, Map map) : HumanTask(world, map)
         if (!_asleep)
             return false;
 
-        human.Sleep(World.SECONDS_PER_TICK);
+        human.Sleep(World.DeltaSeconds);
 
-        if (++_slept < SleepTicks)
+        _slept += World.DeltaSeconds;
+
+        if (_slept < Needs.SLEEP_SECONDS)
             return false;
 
         // проснулся — выходим из дома: дальше день, прогулки и вода
@@ -226,7 +233,8 @@ internal class DrinkTask(World world, Map map) : HumanTask(world, map)
     /// <summary>Жажда ниже этого — напился, можно идти дальше.</summary>
     private const double DONE_THIRST = 0.01;
 
-    private int _waited;
+    /// <summary>Сколько уже стоит у воды — в секундах.</summary>
+    private double _waited;
     private bool _searched;
     private Point? _water;
     private bool _atWater;
@@ -234,8 +242,6 @@ internal class DrinkTask(World world, Map map) : HumanTask(world, map)
     public override string Title => _atWater ? "пьёт воду" : "идёт к воде";
 
     public override HumanActivity Activity => _atWater ? HumanActivity.Drinking : HumanActivity.Walking;
-
-    private int DrinkTicks => (int)Math.Round(Needs.DRINK_SECONDS * World.TICKS_PER_SECOND);
 
     public override Point GetTargetPoint(Human human)
     {
@@ -269,10 +275,12 @@ internal class DrinkTask(World world, Map map) : HumanTask(world, map)
         if (!_atWater)
             return false;
 
-        human.Drink(World.SECONDS_PER_TICK);
+        human.Drink(World.DeltaSeconds);
 
         // страховка: у воды не стоим вечно (30 секунд — это и есть весь водопой)
-        return ++_waited > DrinkTicks;
+        _waited += World.DeltaSeconds;
+
+        return _waited > Needs.DRINK_SECONDS;
     }
 }
 
