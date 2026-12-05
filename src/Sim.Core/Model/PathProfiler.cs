@@ -59,19 +59,68 @@ internal sealed class PathProfiler(ILoggerFactory loggerFactory, PathFinder find
     private const double DETOUR_TOLERANCE = 1.05;
 
     /// <summary>
-    /// Сколько времени отводим на весь план. Второй и третий поиск начинаем только если
-    /// ещё есть запас: лучше один честный маршрут, чем три и рывок в тике.
+    /// Сколько времени отводим планированию в одном тике.
+    ///
+    /// Тик мира идёт 16.7 мс (60 Гц), а шаг жителя — фиксированное расстояние за тик.
+    /// Поэтому всё, что не влезло, роняет частоту тиков и скорость ВСЕХ жителей сразу:
+    /// они разом замедляются, а после тяжёлого тика — разом ускоряются. Поэтому в тик
+    /// разрешено ОДНО построение маршрута (см. PathBudget.PerTick), и у него есть дедлайн.
+    ///
+    /// Значение подобрано по замерам, а не на глаз: длинный план (через карту) — это
+    /// p99 около 20 мс, и бюджет меньше этого не экономит, а вредит: маршрут не
+    /// достраивается никогда, и житель (а с ним и тик) тратит бюджет заново КАЖДЫЙ тик
+    /// (замерено: 12 мс на тик при p50 0.02 мс). 24 мс — это «план достраивается» плюс
+    /// запас; тик при этом теряет один период из шестидесяти, а не четыре-пять, как
+    /// раньше, когда в тик влезало два таких плана.
     /// </summary>
-    private const double PlanBudgetMilliseconds = 30;
+    public const double TickBudgetMilliseconds = 24;
 
     private readonly PathBudget _budget = new();
     private readonly ILogger<PathProfiler> _logger = loggerFactory.CreateLogger<PathProfiler>();
 
-    public void BeginTick() => _budget.BeginTick();
+    public void BeginTick() => _budget.BeginTick(TickBudgetMilliseconds);
+
+    /// <summary>
+    /// Начать «тик» без ограничения по времени. Только для замеров (`--bench`):
+    /// так видна честная цена построения, а не то, сколько от неё отрезал бюджет.
+    /// </summary>
+    public void BeginUnlimitedTick() => _budget.BeginTick(-1);
+
+    /// <summary>Дедлайн планирования в текущем тике (для тестов и бенча).</summary>
+    public long Deadline => _budget.Deadline;
+
+    /// <summary>
+    /// Последний план оборвался по бюджету времени: маршрут не достроен, но время уже
+    /// потрачено. Повторять такой план сразу на следующем тике нельзя — на медленном
+    /// устройстве он не влезет никогда, и житель будет жечь бюджет тика вечно.
+    /// </summary>
+    public bool LastPlanAborted { get; private set; }
+
+    /// <summary>
+    /// Самый частый случай без потока поиска: прямая по обычной земле. Стоит одну
+    /// проверку по клеткам и делается прямо в тике — ждать готовый маршрут из другого
+    /// потока ради этого не нужно.
+    ///
+    /// Безопасно звать из потока мира, пока в потоке поиска идёт A*: проверка видимости
+    /// не трогает буферы поиска (в отличие от TryFind).
+    /// </summary>
+    public bool TryBuildDirect(Point from, Point to, out PathProfile profile)
+    {
+        if (finder.IsDirectLineClear(from, to))
+        {
+            profile = new PathProfile(PathProfileKind.Green, Path.FromPoints([from, to]));
+            return true;
+        }
+
+        profile = PathProfile.None;
+        return false;
+    }
 
     /// <summary>Спланировать движение из точки в точку для жителя со шагом <paramref name="nominalStep"/>.</summary>
     public PathProfile Plan(Point from, Point to, double nominalStep)
     {
+        LastPlanAborted = false;
+
         // 1. Прямая по обычной земле: короче и быстрее не бывает.
         if (finder.IsDirectLineClear(from, to))
             return new PathProfile(PathProfileKind.Green, Path.FromPoints([from, to]));
@@ -79,11 +128,14 @@ internal sealed class PathProfiler(ILoggerFactory loggerFactory, PathFinder find
         if (!_budget.TryTake())
             return PathProfile.Pending;
 
+        if (_budget.IsExpired)
+            return PathProfile.Pending;
+
         // 2. Сначала маршрут без ограничений: он дешевле по числу узлов, и в чаще всего
         // встречающемся случае (обошли камни, в лес и воду не заходили) он же и есть «чистый».
-        var deadline = Stopwatch.GetTimestamp() + (long)(PlanBudgetMilliseconds * Stopwatch.Frequency / 1000.0);
+        var deadline = _budget.Deadline;
 
-        var hasPenalized = finder.TryFind(from, to, terrain, PathOptions.Penalized, nominalStep, out var penalized, out var penalizedTime);
+        var hasPenalized = finder.TryFind(from, to, terrain, PathOptions.Penalized, nominalStep, deadline, out var penalized, out var penalizedTime);
         var aborted = finder.LastSearchAborted;
 
         if (hasPenalized && IsAllGreen(penalized))
@@ -92,7 +144,7 @@ internal sealed class PathProfiler(ILoggerFactory loggerFactory, PathFinder find
         if (Stopwatch.GetTimestamp() > deadline && hasPenalized)
             return new PathProfile(PathProfileKind.Penalized, penalized);
 
-        var hasGreen = finder.TryFind(from, to, terrain, PathOptions.Green, nominalStep, out var green, out var greenTime);
+        var hasGreen = finder.TryFind(from, to, terrain, PathOptions.Green, nominalStep, deadline, out var green, out var greenTime);
         aborted |= finder.LastSearchAborted;
         var directTime = (to - from).Length;
 
@@ -110,7 +162,7 @@ internal sealed class PathProfiler(ILoggerFactory loggerFactory, PathFinder find
                 return new PathProfile(PathProfileKind.Penalized, penalized);
 
             if (Stopwatch.GetTimestamp() < deadline
-                && finder.TryFind(from, to, terrain, PathOptions.DriftAware, nominalStep, out var driftPlan, out _))
+                && finder.TryFind(from, to, terrain, PathOptions.DriftAware, nominalStep, deadline, out var driftPlan, out _))
                 return new PathProfile(PathProfileKind.DriftAware, driftPlan);
 
             _logger.LogDebug("План со сносом не построился {From}->{To}, берём маршрут без сноса", from, to);
@@ -122,8 +174,12 @@ internal sealed class PathProfiler(ILoggerFactory loggerFactory, PathFinder find
             return new PathProfile(PathProfileKind.Green, green);
 
         // поиск не уложился в бюджет времени — это не «цель недостижима»,
-        // а «не успели»: повторим на следующем тике, задачу не бросаем
-        return aborted ? PathProfile.Pending : PathProfile.None;
+        // а «не успели»: повторим позже (см. LastPlanAborted), задачу не бросаем
+        if (!aborted)
+            return PathProfile.None;
+
+        LastPlanAborted = true;
+        return PathProfile.Pending;
     }
 
     /// <summary>Маршрут идёт только по обычной земле (ни леса, ни воды).</summary>

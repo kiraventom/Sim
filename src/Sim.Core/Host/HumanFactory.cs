@@ -4,7 +4,7 @@ using Sim.Model.Objects;
 
 namespace Sim.Host;
 
-internal class HumanFactory(PlanFactory planFactory, PathProfiler pathProfiler, TerrainGrid terrain, IdContainer idContainer)
+internal class HumanFactory(PlanFactory planFactory, PathProfiler pathProfiler, PathPlanner pathPlanner, TerrainGrid terrain, IdContainer idContainer)
 {
     private readonly HashSet<string> _takenNames = [];
 
@@ -15,6 +15,6 @@ internal class HumanFactory(PlanFactory planFactory, PathProfiler pathProfiler, 
         var name = HumanNames.Pick(id, _takenNames);
         _takenNames.Add(name);
 
-        return new Human(plan, pathProfiler, terrain, id, name);
+        return new Human(plan, pathProfiler, pathPlanner, terrain, id, name);
     }
 }

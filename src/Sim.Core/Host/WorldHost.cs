@@ -2,6 +2,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Text;
 using System.Threading;
@@ -34,6 +35,28 @@ internal class WorldHost(
 
     private bool _isPaused = false;
     private int _selectedIndex = -1;
+
+    // --- замеры частоты тиков ------------------------------------------------
+
+    /// <summary>
+    /// Сколько последних тиков помним для статистики.
+    ///
+    /// Зачем вообще: шаг жителя — фиксированное расстояние за тик, поэтому «жители
+    /// замедляются и ускоряются все одновременно» — это всегда про частоту тиков.
+    /// Без этого числа с телефона нельзя понять, виноват тик или отрисовка.
+    /// </summary>
+    private const double PeriodMilliseconds = 1000.0 / World.TICKS_PER_SECOND;
+    private const int TICK_SAMPLES = 120;
+
+    private readonly double[] _tickMs = new double[TICK_SAMPLES];
+    private readonly Stopwatch _tickWatch = new();
+    private int _tickIndex;
+    private int _tickFilled;
+    private long _ticksSinceMark;
+    private long _ticksPerSecond;
+    private double _tickMsP99;
+    private double _tickMsMax;
+    private long _sampleMark = Stopwatch.GetTimestamp();
 
     private readonly LandscapeGenerator _landscape = new();
     private readonly List<int> _waterIds = [];
@@ -105,11 +128,89 @@ internal class WorldHost(
             $"""
             Пауза: {_isPaused}
             Скорость: {(1.0 / SpeedMod):0.##}x ({Interval} мс на тик, {World.TICKS_PER_SECOND} тиков/с)
+            {TickInfo}
             Карта: {settings.MapWidth}×{settings.MapHeight} клеток
             Жителей: {world.Objects.Values.OfType<Human>().Count()}
             Течение реки: {(settings.RiverCurrent ? "вкл" : "выкл")}
             Препятствий: {_landscapeInfo}
             """;
+    }
+
+    /// <summary>
+    /// Фактическая частота тиков и их цена.
+    ///
+    /// Шаг жителя — фиксированное расстояние за тик, поэтому если эта строка показывает
+    /// меньше 60/с, «медленно» — это про тик. Если 60/с, а картинка всё равно дёргается —
+    /// дело в отрисовке: её числа показывает UI.
+    /// </summary>
+    public string TickInfo
+    {
+        get
+        {
+            if (_tickFilled == 0)
+                return "Тик: — (ещё не мерил)";
+
+            var late = 0;
+
+            for (int i = 0; i < _tickFilled; ++i)
+            {
+                if (_tickMs[i] > PeriodMilliseconds)
+                    ++late;
+            }
+
+            return $"Тик: {_ticksPerSecond}/с, медиана {Percentile(0.5):0.0} мс,"
+                + $" p99 {_tickMsP99:0.0}, макс {_tickMsMax:0.0}"
+                + $" (дольше {(int)PeriodMilliseconds} мс: {late} из {_tickFilled})";
+        }
+    }
+
+    /// <summary>Записать длительность тика и раз в секунду пересчитать сводку.</summary>
+    private void AccountTick(double milliseconds)
+    {
+        _tickMs[_tickIndex] = milliseconds;
+        _tickIndex = (_tickIndex + 1) % TICK_SAMPLES;
+
+        if (_tickFilled < TICK_SAMPLES)
+            ++_tickFilled;
+
+        ++_ticksSinceMark;
+
+        var now = Stopwatch.GetTimestamp();
+        var elapsed = (now - _sampleMark) / (double)Stopwatch.Frequency;
+
+        if (elapsed < 1.0)
+            return;
+
+        _ticksPerSecond = (long)Math.Round(_ticksSinceMark / elapsed);
+        _ticksSinceMark = 0;
+        _sampleMark = now;
+        _tickMsMax = 0;
+
+        for (int i = 0; i < _tickFilled; ++i)
+        {
+            if (_tickMs[i] > _tickMsMax)
+                _tickMsMax = _tickMs[i];
+        }
+
+        _tickMsP99 = Percentile(0.99);
+
+        logger.LogDebug("Тик: {Rate}/с, p99 {P99:0.00} мс, макс {Max:0.00} мс",
+            _ticksPerSecond, _tickMsP99, _tickMsMax);
+    }
+
+    /// <summary>Квантиль длительностей тика из последнего окна.</summary>
+    private double Percentile(double quantile)
+    {
+        if (_tickFilled == 0)
+            return 0;
+
+        var copy = new double[_tickFilled];
+        Array.Copy(_tickMs, copy, _tickFilled);
+        Array.Sort(copy);
+
+        var index = (int)Math.Round((_tickFilled - 1) * quantile);
+
+        return copy[Math.Clamp(index, 0, _tickFilled - 1)];
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -121,7 +222,12 @@ internal class WorldHost(
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
             if (!_isPaused)
+            {
+                _tickWatch.Restart();
                 world.Tick();
+                _tickWatch.Stop();
+                AccountTick(_tickWatch.Elapsed.TotalMilliseconds);
+            }
 
             timer.Period = TimeSpan.FromMilliseconds(Interval);
         }
