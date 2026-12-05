@@ -659,8 +659,8 @@ public partial class MainView : UserControl
 
     /// <summary>
     /// Поменять темп мира. Кнопка посередине показывает текущий темп и возвращает 1×;
-    /// рядом — «медленнее»/«быстрее» (шаг — вдвое, пределы 1/16…16 от реального времени,
-    /// дальше кнопка просто ничего не меняет).
+    /// рядом — «медленнее»/«быстрее» (шаг — вдвое, пределы 1/16…1024 от реального времени,
+    /// дальше кнопка просто ничего не меняет). От ×1 до ×1024 — десять нажатий.
     /// </summary>
     private void ChangeSpeed(Action<IWorldHost> change)
     {
@@ -941,4 +941,12 @@ public partial class MainView : UserControl
     internal ZoomCalculator ZoomForTests => ZoomCalc;
 
     internal PanCalculator PanForTests => PanCalc;
+
+    internal MapRenderer MapRendererForTests => MapRenderer;
+
+    /// <summary>
+    /// Нарисовать кадр, не дожидаясь изменения мира. Нужно тестам: на паузе версия
+    /// снапшота стоит, и смену способа показа (тинт суток) без этого не увидеть.
+    /// </summary>
+    internal void RedrawForTests() => ++_renderBump;
 }

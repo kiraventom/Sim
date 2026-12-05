@@ -89,6 +89,12 @@ internal abstract class Movable : SimObject
 
     public double Speed { get; protected init; }
 
+    /// <summary>
+    /// Сдвинулся ли объект в прошлом тике. Нужно потребностям: усталость копится,
+    /// только пока житель идёт, а не пока он стоит на водопое или отдыхает.
+    /// </summary>
+    public bool IsMoving { get; private set; }
+
     public Path Path => Profile.Path;
 
     public Point GetMoveOffset(Point pos)
@@ -99,9 +105,11 @@ internal abstract class Movable : SimObject
 
         var offset = Path is null ? FallbackStep : StepAlongPath(pos);
 
+        IsMoving = !offset.IsZero();
+
         // запоминаем направление последнего шага: около препятствия оно и держит жителя
         // от «шаг вперёд — шаг назад» через тик
-        if (!offset.IsZero())
+        if (IsMoving)
             LastStep = offset;
 
         return offset;
@@ -142,6 +150,20 @@ internal abstract class Movable : SimObject
     {
         Profile = PathProfile.None;
         PathCooldown = FAILED_PATH_COOLDOWN;
+    }
+
+    /// <summary>
+    /// Бросить текущий маршрут, не трогая план.
+    ///
+    /// Нужно, когда сменилась задача плана: жажда прервала прогулку, наступила ночь.
+    /// Готовый маршрут ведёт к прежней цели, и без сброса житель спокойно дошагал бы
+    /// по нему до старой точки, а новая задача ждала бы конца дороги. Сброс — и уже
+    /// следующий тик строит маршрут к новой цели.
+    /// </summary>
+    public void ResetPath()
+    {
+        Profile = PathProfile.None;
+        PathCooldown = 0;
     }
 
     protected abstract Point GetNewTarget();

@@ -16,6 +16,16 @@ public class EntitySnapshot
     public IReadOnlyList<HumanEntity> Humans => _humans;
     public IReadOnlyList<BuildingEntity> Buildings => _buildings;
 
+    /// <summary>
+    /// Освещённость мира: 0 — ночь, 1 — ровный день (см. <see cref="Sim.Model.DayNight"/>).
+    /// По ней рендер накладывает синий или жёлтый тинт — это часть картинки, а не
+    /// настройка мира, поэтому она едет в снапшоте вместе с объектами.
+    /// </summary>
+    public double Daylight { get; set; } = 1;
+
+    /// <summary>Часы суток в снапшоте (0…24) — для отладки и тестов.</summary>
+    public double WorldHours { get; set; } = Sim.Model.DayNight.START_HOUR;
+
     internal void Add(ObstacleEntity obstacle) => _obstacles.Add(obstacle);
     internal void Add(AreaEntity area) => _areas.Add(area);
 
@@ -47,5 +57,8 @@ public class EntitySnapshot
         _pathParts.AddRange(source.PathParts);
         _humans.AddRange(source.Humans);
         _buildings.AddRange(source.Buildings);
+
+        Daylight = source.Daylight;
+        WorldHours = source.WorldHours;
     }
 }
