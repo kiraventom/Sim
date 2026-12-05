@@ -840,15 +840,64 @@ public static class Program
         Check(human.Fatigue < fatigueBefore - 1e-5,
             $"во сне усталость падает: {fatigueBefore:0.0000} → {human.Fatigue:0.0000}");
 
-        // --- без дома: спать под деревом --------------------------------------
-        // Проверяем геометрию: куда именно ведёт такой житель. Сам сон — та же задача
-        // SleepTask, что и дома, отличается только местом.
-        var tree = world.NearestTreePoint(map[humanId].Pos);
+        // --- без дома: сон и отдых под кроной --------------------------------
+        // Сначала геометрия: NearestCrownPoint ведёт под крону, а не в ствол.
+        var crown = world.NearestCrownPoint(map[humanId].Pos);
 
-        Check(!tree.IsInvalid(), "на карте есть дерево, под которым можно спать без дома");
-        Check(terrain.IsPassable(tree), "под деревом можно стоять (крона проходима)");
-        Check(terrain.SpeedFactorAt(tree) is > 0 and <= TerrainRules.ForestSpeedFactor,
-            $"точка сна — именно в лесу: {terrain.SpeedFactorAt(tree):0.00}");
+        Check(!crown.IsInvalid(), "на карте есть крона, под которой можно спать без дома");
+        Check(terrain.IsPassable(crown), "под кроной можно стоять (крона проходима)");
+        Check(Near(terrain.SpeedFactorAt(crown), 1.0),
+            $"под кроной скорость обычная: {terrain.SpeedFactorAt(crown):0.00}");
+        Check(IsUnderCrown(map, crown), "точка сна — под кроной дерева, а не рядом");
+
+        // --- отдых и сон без дома: под кроной --------------------------------
+        // Отдельный житель без дома: тот, что спит в доме, провёл бы в проверке 8 часов
+        // мира. Дома этому не выдаём.
+        var homeless = host.Services.GetRequiredService<HumanFactory>().Build();
+
+        Check(map.TryPlace(homeless.Id, homeless.RandStartRect(map)), "житель без дома поставлен на карту");
+        world.AddObject(homeless);
+
+        world.SetTimeSeconds(13 * 3600);   // день
+        homeless.SetNeeds(0, 1);           // очень устал
+
+        var restedUnderCrown = false;
+
+        for (var tick = 0; tick < 30000 && !restedUnderCrown; ++tick)
+        {
+            world.Tick();
+            restedUnderCrown = homeless.Activity == HumanActivity.Resting
+                && IsUnderCrown(map, map[homeless.Id].Pos);
+        }
+
+        Check(restedUnderCrown, $"без дома житель отдыхает под кроной (сейчас «{homeless.CurrentTaskTitle}»)");
+
+        // --- сон без дома: под кроной -----------------------------------------
+        world.SetTimeSeconds(30 * 60);   // 00:30 — ночь
+        homeless.SetNeeds(0, 0.5);
+
+        var sleptUnderCrown = false;
+
+        for (var tick = 0; tick < 30000 && !sleptUnderCrown; ++tick)
+        {
+            world.Tick();
+            sleptUnderCrown = homeless.Activity == HumanActivity.Sleeping
+                && IsUnderCrown(map, map[homeless.Id].Pos);
+        }
+
+        Check(sleptUnderCrown, $"без дома житель спит под кроной (сейчас «{homeless.CurrentTaskTitle}» в {map[homeless.Id].Pos})");
+    }
+
+    /// <summary>Стоит ли точка под кроной дерева (крона проходима, ствол — нет).</summary>
+    private static bool IsUnderCrown(Map map, Point point)
+    {
+        foreach (var id in map.Rects.Keys)
+        {
+            if (map.ResolveObject(id) is Obstacle { Kind: ObstacleKind.Forest } crown && crown.Contains(point))
+                return true;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -1017,7 +1066,10 @@ public static class Program
         // --- состав ландшафта -------------------------------------------------
         var lakes = snapshot.Obstacles.Where(o => o.Kind == ObstacleKind.Lake).ToList();
         var rivers = snapshot.Obstacles.Where(o => o.Kind == ObstacleKind.River).ToList();
-        var trees = snapshot.Obstacles.Where(o => o.Kind == ObstacleKind.Forest).Select(o => o.ObjectId).Distinct().Count();
+        var crownCells = snapshot.Obstacles.Where(o => o.Kind == ObstacleKind.Forest).ToList();
+        var trunkCells = snapshot.Obstacles.Where(o => o.Kind == ObstacleKind.Trunk).ToList();
+        var trees = crownCells.Select(o => o.ObjectId).Distinct().Count();
+        var trunks = trunkCells.Select(o => o.ObjectId).Distinct().Count();
         var rocks = snapshot.Obstacles.Where(o => o.Kind == ObstacleKind.Rock).Select(o => o.ObjectId).Distinct().Count();
 
         Check(lakes.Count >= 5, $"озеро одно и собрано из плит: {lakes.Count}");
@@ -1029,6 +1081,7 @@ public static class Program
         Check(lakeShare is > 0.08 and < 0.45, $"озеро крупное: {lakeShare:P0} карты под водой");
         Check(rivers.Count >= 5, $"река — цепочка сегментов: {rivers.Count}");
         Check(trees > 20, $"деревьев много: {trees}");
+        Check(trunks >= trees, $"у каждого дерева есть ствол: {trunks} на {trees} кроны");
         Check(rocks > 5, $"камни есть: {rocks}");
 
         // река обязана реально впадать в озеро: пересечение плит, а не «рядом»
@@ -1036,9 +1089,28 @@ public static class Program
             "река впадает в озеро (плиты пересекаются)");
 
         // --- проходимость -----------------------------------------------------
-        var treeCell = snapshot.Obstacles.First(o => o.Kind == ObstacleKind.Forest);
-        Check(Near(terrain.SpeedFactorAt(Center(treeCell, snapshot)), TerrainRules.ForestSpeedFactor),
-            $"в лесу скорость x{TerrainRules.ForestSpeedFactor}");
+        // Дерево — это крона (проходима насквозь) и ствол (непроходим): разделено в 2026-12-05.
+        var crownCell = crownCells.First();
+
+        // точка под кроной, но не на стволе: середина правой нижней четверти кроны
+        var underCrown = new Point(
+            (crownCell.Rect.Left + crownCell.Rect.Width * 0.75) / ProbeSettings.MapWidth,
+            (crownCell.Rect.Top + crownCell.Rect.Height * 0.75) / ProbeSettings.MapHeight);
+
+        Check(Near(terrain.SpeedFactorAt(underCrown), 1.0),
+            $"под кроной скорость обычная: {terrain.SpeedFactorAt(underCrown):0.00}");
+
+        var trunkInCrown = trunkCells.Take(50).All(trunk =>
+        {
+            var cx = (trunk.Rect.Left + trunk.Rect.Right) / 2.0;
+            var cy = (trunk.Rect.Top + trunk.Rect.Bottom) / 2.0;
+
+            return crownCells.Any(crown => crown.Rect.Left <= cx && cx <= crown.Rect.Right
+                && crown.Rect.Top <= cy && cy <= crown.Rect.Bottom);
+        });
+
+        Check(trunkInCrown, "ствол стоит в центре кроны, а не отдельно");
+        Check(terrain.SpeedFactorAt(Center(trunkCells[0], snapshot)) == 0, "ствол дерева непроходим");
 
         if (snapshot.Obstacles.FirstOrDefault(o => o.Kind == ObstacleKind.Rock) is { ObjectId: not 0 } rockCell)
             Check(terrain.SpeedFactorAt(Center(rockCell, snapshot)) == 0, "камень непроходим");
@@ -1290,7 +1362,7 @@ public static class Program
 
     /// <summary>
     /// Скорость жителя по сэмплам снапшота. Ожидаемая скорость считается как номинальная
-    /// жителя, умноженная на множитель местности в его точке: иначе лес (×0.25) выглядит
+    /// жителя, умноженная на множитель местности в его точке: иначе вода (×0.5) выглядит
     /// как «рывок» на фоне обычной земли, хотя это не дёрганье, а рельеф.
     /// </summary>
     private static List<SpeedSample> TrackHuman(IWorldHost worldHost, World world, TerrainGrid terrain, int id, TimeSpan duration)
@@ -1628,8 +1700,8 @@ public static class Program
     /// привести на другой берег и не тащить вверх по течению.
     ///
     /// Раньше здесь требовался строгий перпендикуляр, но это перестало быть правдой,
-    /// когда лес стал густым: вода (×0.5) быстрее рощи (×0.25), и планировщик честно
-    /// идёт вдоль русла вниз по течению, а не сквозь лес. Важно только одно:
+    /// когда русло стало извилистым и широким: планировщик честно идёт вдоль русла
+    /// вниз по течению, а не поперёк. Важно только одно:
     /// он не должен идти против течения.
     /// </summary>
     private static void CheckRiverCrossingFromBank(PathProfiler profiler, TerrainGrid terrain, RiverObstacle river, LakeObstacle lake, Point flow, Point across)
