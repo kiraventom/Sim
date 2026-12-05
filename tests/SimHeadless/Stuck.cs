@@ -40,10 +40,15 @@ internal static class Stuck
     /// <summary>Простой дольше этого (в тиках) — уже застревание, а не ожидание маршрута.</summary>
     private const int StuckTicks = 2 * World.TICKS_PER_SECOND;
 
-    public static int Run(int seed, int humans, int obstacles, int seconds)
+    public static int Run(int seed, int humans, int obstacles, int seconds, double dt = 0)
     {
         if (seed != 0)
             Sim.Utils.RND.SetSeed(seed);
+
+        // --dt — шаг мира за тик, как на высоком темпе: проверяем, что при длинном шаге
+        // жители не встают (на телефоне на ×256 вставали все). По умолчанию — 1/60.
+        if (dt <= 0)
+            dt = World.SECONDS_PER_TICK;
 
         var settings = new WorldSettings(HumansCount: humans, ObstaclesCount: obstacles, MapWidth: 1000, MapHeight: 1000);
         var host = Sim.Host.HostBuilder.Create().UseSettings(settings).Build();
@@ -54,6 +59,12 @@ internal static class Stuck
         var map = host.Services.GetRequiredService<Map>();
         var terrain = host.Services.GetRequiredService<TerrainGrid>();
         var planner = host.Services.GetRequiredService<PathPlanner>();
+
+        // выше ×128 хост выключает маршруты (PathPlanner.Enabled); ×128 при потолке
+        // 240 тиков — это шаг ×32 от обычного, то же условие повторяем здесь
+        if (dt > 32 * World.SECONDS_PER_TICK)
+            planner.Enabled = false;
+
         var snapshot = new Sim.Model.Entities.EntitySnapshot();
 
         var deadline = DateTime.UtcNow.AddSeconds(5);
@@ -83,7 +94,7 @@ internal static class Stuck
 
         for (int tick = 0; tick < ticks; ++tick)
         {
-            world.Tick();
+            world.Tick(dt);
 
             // откуда житель попадает в непроходимую клетку: этого быть не должно вовсе
             foreach (var human in world.Objects.Values.OfType<Human>())
@@ -113,7 +124,7 @@ internal static class Stuck
                     continue;
 
                 Console.WriteLine($"--- трассировка {human.Name} (id {human.Id}), тик {tick}");
-                Trace(world, map, terrain, human, 24);
+                Trace(world, map, terrain, human, 24, dt);
             }
 
             if (tick % SampleEveryTicks != 0)
@@ -223,14 +234,14 @@ internal static class Stuck
     }
 
     /// <summary>Состояние жителя по тикам: что просит, что получает и сдвигается ли.</summary>
-    private static void Trace(World world, Map map, TerrainGrid terrain, Human human, int ticks)
+    private static void Trace(World world, Map map, TerrainGrid terrain, Human human, int ticks, double dt)
     {
         var id = human.Id;
 
         for (int i = 0; i < ticks; ++i)
         {
             var before = map[id].Pos;
-            world.Tick();
+            world.Tick(dt);
             var after = map[id].Pos;
             var path = human.Path;
             var node = path?.TargetPoint ?? Point.INVALID;

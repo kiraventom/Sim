@@ -12,8 +12,25 @@ internal class World
     /// <summary>Сколько тиков симуляции в секунду при обычной скорости.</summary>
     public const int TICKS_PER_SECOND = 60;
 
-    /// <summary>Сколько секунд мира в одном тике: мир идёт в реальном времени.</summary>
+    /// <summary>
+    /// Сколько секунд мира в одном тике: мир идёт в реальном времени, 60 тиков в секунду.
+    /// Это ЗНАЧЕНИЕ ПО УМОЛЧАНИЮ (`dt` при обычном темпе).
+    /// </summary>
     public const double SECONDS_PER_TICK = 1.0 / TICKS_PER_SECOND;
+
+    /// <summary>
+    /// Сколько секунд мира прошло в текущем тике.
+    ///
+    /// До 2026-12-05 это было всегда `1/60`: темп мира менялся только числом тиков в секунду,
+    /// и на ×256 их требовалось 15 360 — больше, чем тянет одно ядро телефона (замерено:
+    /// 0.17 мс на тик, то есть ~5 700 тиков/с и ×95 из ×256). Поэтому высокий темп будет
+    /// задаваться не числом тиков, а длиной шага: тиков остаётся ~60 в секунду, а за тик
+    /// мир продвигается на `темп/60` секунд (см. `plans/speed-limit-2026-12-03.md`, вариант C).
+    ///
+    /// Задачи и потребности берут шаг отсюда, чтобы не тянуть `dt` через пять подписей
+    /// (`GetMoveOffset` → `GetNewTarget` → `Plan.GetTask` → `IsDone`).
+    /// </summary>
+    public double DeltaSeconds { get; private set; } = SECONDS_PER_TICK;
 
     private readonly Dictionary<int, SimObject> _objects = [];
 
@@ -66,9 +83,10 @@ internal class World
 
     public event Action AfterTick;
 
-    internal void Tick()
+    internal void Tick(double seconds)
     {
-        TimeSeconds += SECONDS_PER_TICK;
+        DeltaSeconds = seconds;
+        TimeSeconds += seconds;
 
         foreach (var obj in Objects.Values)
         {
@@ -77,10 +95,10 @@ internal class World
                 // потребности (жажда, усталость) и переходы планов считаются до шага:
                 // если наступила ночь, житель в этом же тике уже получит задачу «спать»
                 if (movable is Human human)
-                    human.UpdateState(SECONDS_PER_TICK);
+                    human.UpdateState(seconds);
 
                 var pos = Map[movable.Id].Pos;
-                var moveOffset = movable.GetMoveOffset(pos);
+                var moveOffset = movable.GetMoveOffset(pos, seconds);
                 if (Map.TryMove(movable.Id, moveOffset))
                     continue;
 

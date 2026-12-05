@@ -30,7 +30,8 @@ internal class WorldHost(
     ViewPreferences viewPreferences,
     HumanFactory humanFactory,
     ObstacleFactory obstacleFactory,
-    BuildingFactory buildingFactory) : BackgroundService, IWorldHost
+    BuildingFactory buildingFactory,
+    PathPlanner planner) : BackgroundService, IWorldHost
 {
     /// <summary>
     /// Самый медленный темп: в 16 раз медленнее реального времени (1 тик = 16/60 с мира).
@@ -50,10 +51,34 @@ internal class WorldHost(
     public const double MAX_SPEED = 1024.0;
 
     /// <summary>Во сколько раз мир быстрее реального времени: 1 — как в жизни.</summary>
-    private double _speed = 1.0;
+    private double _speed = Math.Clamp(settings.StartSpeed, MIN_SPEED, MAX_SPEED);
 
-    /// <summary>Тиков в секунду реального времени при текущем темпе.</summary>
-    private double TicksPerSecond => World.TICKS_PER_SECOND * _speed;
+    /// <summary>
+    /// С какой частоты темп начинает расти длиной шага, а не числом тиков.
+    ///
+    /// Зачем: выше этого числа тиков в секунду мир уже не влезает в ядро. Замерено
+    /// на телефоне: тик стоит 0.17 мс, то есть потолок ~5 700 тиков/с (×95 из ×256),
+    /// а на ×512 и ×1024 кнопка не меняла ничего. Поэтому тиков остаётся столько,
+    /// сколько железо тянет с запасом, а остальной темп уходит в шаг мира:
+    /// `dt = темп / частота` (см. <see cref="DeltaSeconds"/>).
+    /// </summary>
+    public const double TICK_CEILING = 240;
+
+    /// <summary>
+    /// Выше этого темпа маршруты не строятся: прогулка в мире длится секунды мира,
+    /// а тик — уже секунды сам по себе, маршрут устаревает быстрее, чем считается
+    /// (см. <see cref="PathPlanner.Enabled"/>).
+    /// </summary>
+    private const double PATH_SPEED_LIMIT = 128;
+
+    /// <summary>Тиков в секунду реального времени: не больше <see cref="TICK_CEILING"/>.</summary>
+    private double TicksPerSecond => Math.Min(World.TICKS_PER_SECOND * _speed, TICK_CEILING);
+
+    /// <summary>
+    /// Сколько секунд мира проходит за один тик: `темп / частоту тиков`.
+    /// На ×1 это те же 1/60; на ×256 (при потолке 240) — 1.07 с; на ×1024 — 4.27 с.
+    /// </summary>
+    public double DeltaSeconds => _speed / TicksPerSecond;
 
     /// <summary>
     /// Период пробуждения потока мира. На ×1 это 16.7 мс (60 тиков в секунду), на большом
@@ -120,6 +145,14 @@ internal class WorldHost(
     private double _tickMsMax;
     private long _sampleMark = Stopwatch.GetTimestamp();
 
+    /// <summary>
+    /// Что поток поиска маршрутов сделал за последнюю секунду.
+    ///
+    /// Без этого с устройства не понять, что мир упирается не в тик, а в планирование:
+    /// на высоких темпах прогулки в мире идут чаще, и очередь поиска растёт со скоростью мира.
+    /// </summary>
+    private PathPlanner.Rates _planner;
+
     private readonly LandscapeGenerator _landscape = new(settings);
     private readonly List<int> _waterIds = [];
     private string _landscapeInfo = "—";
@@ -142,8 +175,19 @@ internal class WorldHost(
     public double SpeedMultiplier
     {
         get => _speed;
-        set => _speed = Math.Clamp(value, MIN_SPEED, MAX_SPEED);
+        set
+        {
+            _speed = Math.Clamp(value, MIN_SPEED, MAX_SPEED);
+            SyncPlanner();
+        }
     }
+
+    /// <summary>
+    /// Сказать планировщику, строить ли маршруты при текущем темпе: выше
+    /// <see cref="PATH_SPEED_LIMIT"/> заявки только мешают — маршрут живёт меньше,
+    /// чем считается (см. <see cref="PathPlanner.Enabled"/>).
+    /// </summary>
+    private void SyncPlanner() => planner.Enabled = _speed <= PATH_SPEED_LIMIT;
 
     public bool PathsVisible
     {
@@ -216,9 +260,10 @@ internal class WorldHost(
         return
             $"""
             Пауза: {_isPaused}
-            Скорость: {_speed:0.##}× ({TicksPerSecond:0} тиков/с, шаг {Interval:0.#} мс)
+            Скорость: {_speed:0.##}× ({TicksPerSecond:0} тиков/с, шаг мира {DeltaSeconds:0.###} с, будильник {Interval:0.#} мс)
             Время: {world.ClockText} ({(world.IsNight ? "ночь" : "день")})
             {TickInfo}
+            {PlannerInfo}
             Карта: {settings.MapWidth}×{settings.MapHeight} клеток
             Жителей: {world.Objects.Values.OfType<Human>().Count()}
             Домов: {world.Objects.Values.OfType<House>().Count()}
@@ -244,6 +289,9 @@ internal class WorldHost(
             // сравнивать надо с периодом ПРИ ТЕКУЩЕМ ТЕМПЕ: на ×1024 тик должен
             // укладываться в 0.016 мс, а не в 16.7 — иначе строка врёт «всё хорошо»
             var period = 1000.0 / TicksPerSecond;
+            // реальный темп мира — это тики × шаг мира, а не одни тики: выше потолка
+            // частота постоянна, и весь прирост темпа идёт в шаг
+            var realSpeed = _ticksPerSecond * DeltaSeconds;
             var late = 0;
 
             for (int i = 0; i < _tickFilled; ++i)
@@ -252,9 +300,40 @@ internal class WorldHost(
                     ++late;
             }
 
-            return $"Тик: {_ticksPerSecond}/с, медиана {Percentile(0.5):0.00} мс,"
-                + $" p99 {_tickMsP99:0.00}, макс {_tickMsMax:0.00}"
+            // сколько ядра забирает сам мир: тиков/с × цена тика. До потолка это
+            // «влезает или нет», после — главный показатель здоровья модели
+            var load = _ticksPerSecond * Percentile(0.5) / 10.0;
+
+            return $"Тик: {_ticksPerSecond}/с из {TicksPerSecond:0} (мир ×{realSpeed:0.#} из ×{_speed:0.##}),"
+                + $" медиана {Percentile(0.5):0.00} мс, загрузка мира {load:0} %"
                 + $" (дольше {period:0.00} мс: {late} из {_tickFilled})";
+        }
+    }
+
+    /// <summary>
+    /// Что делает поток поиска маршрутов.
+    ///
+    /// На больших темпах спрос на маршруты растёт вместе со скоростью мира: каждая
+    /// прогулка требует нового маршрута, а поток поиска один. Поэтому «мир не поспевает»
+    /// бывает двух видов — дорогой тик (<see cref="TickInfo"/>) и захлёбнувшийся поиск
+    /// (эта строка). Без них с телефона видна только цифра тиков и ничего не понятно.
+    /// </summary>
+    public string PlannerInfo
+    {
+        get
+        {
+            if (!planner.Enabled)
+                return $"Поиск: выключен на этом темпе (свыше ×{PATH_SPEED_LIMIT:0}), жители идут прямым шагом";
+
+            if (_planner.SearchesPerSecond <= 0 && _planner.RequestsPerSecond <= 0)
+                return "Поиск: — (ещё не мерил)";
+
+            // Коротко: в панели на телефоне строка переносится на 3–4 строки, длинные
+            // подписи читать невозможно. Разница «заявок» и «поисков» — и есть разница
+            // «сколько просят» и «сколько успевают».
+            return $"Поиск: заявок {_planner.RequestsPerSecond:0}/с, поисков {_planner.SearchesPerSecond:0}/с"
+                + $" по {_planner.AverageSearchMilliseconds:0.0} мс, загрузка {_planner.LoadPercent:0} %,"
+                + $" очередь {_planner.Queued}";
         }
     }
 
@@ -288,8 +367,17 @@ internal class WorldHost(
 
         _tickMsP99 = Percentile(0.99);
 
-        logger.LogDebug("Тик: {Rate}/с, p99 {P99:0.00} мс, макс {Max:0.00} мс",
-            _ticksPerSecond, _tickMsP99, _tickMsMax);
+        // поток поиска меряется тем же тактом: иначе две строки врут в разные окна
+        _planner = planner.TakeRates();
+
+        logger.LogDebug(
+            "Тик: {Rate}/с из {Nominal:0} (мир ×{Real:0.#} из ×{Speed:0.##}), медиана {P50:0.00} мс, p99 {P99:0.00}, макс {Max:0.00};"
+            + " поиск: заявок {Req:0}/с, в работу {Enq:0}/с, поисков {Sear:0}/с по {SearchMs:0.0} мс,"
+            + " загрузка {Load:0} %, в очереди {Queued}",
+            _ticksPerSecond, TicksPerSecond, _ticksPerSecond * DeltaSeconds, _speed,
+            Percentile(0.5), _tickMsP99, _tickMsMax,
+            _planner.RequestsPerSecond, _planner.EnqueuedPerSecond, _planner.SearchesPerSecond,
+            _planner.AverageSearchMilliseconds, _planner.LoadPercent, _planner.Queued);
     }
 
     /// <summary>Квантиль длительностей тика из последнего окна.</summary>
@@ -310,6 +398,8 @@ internal class WorldHost(
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         PlaceObjects();
+
+        SyncPlanner();
 
         // расстановка мира занимает секунды (на большой карте — десятки): без этой строки
         // первый же проход счёл бы всё это время «долгом» и бросился догонять расписание
@@ -365,7 +455,7 @@ internal class WorldHost(
 
         while (_tickDebt >= 1 && ticks < MAX_TICKS_PER_PUMP)
         {
-            world.Tick();
+            world.Tick(DeltaSeconds);
             _tickDebt -= 1;
             ++ticks;
 
@@ -572,9 +662,21 @@ internal class WorldHost(
         return false;
     }
 
-    public void SpeedUp() => _speed = Math.Min(_speed * 2, MAX_SPEED);
+    public void SpeedUp()
+    {
+        _speed = Math.Min(_speed * 2, MAX_SPEED);
+        SyncPlanner();
+    }
 
-    public void SlowDown() => _speed = Math.Max(_speed / 2, MIN_SPEED);
+    public void SlowDown()
+    {
+        _speed = Math.Max(_speed / 2, MIN_SPEED);
+        SyncPlanner();
+    }
 
-    public void ResetSpeed() => _speed = 1.0;
+    public void ResetSpeed()
+    {
+        _speed = 1.0;
+        SyncPlanner();
+    }
 }

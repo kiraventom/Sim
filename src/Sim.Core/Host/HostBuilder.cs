@@ -76,7 +76,19 @@ public class HostBuilder
                 hour = Math.Clamp(h, 0, 24);
         }
 
-        _settings = new WorldSettings(humans, obstacles, width, height, current, StartHour: hour);
+        // --speed 256 — стартовать с готовым темпом: без него темп задаётся только кнопками,
+        // а замеры требуют повторяемости (и на устройстве, и в --live)
+        var speed = _settings.StartSpeed;
+
+        for (int i = 0; i < args.Length - 1; i++)
+        {
+            if (args[i] == "--speed"
+                && double.TryParse(args[i + 1], System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out var sp))
+                speed = sp;
+        }
+
+        _settings = new WorldSettings(humans, obstacles, width, height, current, StartHour: hour, StartSpeed: speed);
         return this;
     }
 
@@ -89,7 +101,12 @@ public class HostBuilder
             Directory.CreateDirectory(logsDirPath);
             var logFilePath = System.IO.Path.Combine(logsDirPath, $"{PROJECT_NAME}.log");
 
-            l.MinimumLevel.Information()
+            // --verbose опускает уровень до Debug: по нему видно тик (цена, факт против
+            // номинала) и планировщик (заявки, поиски, загрузка) — этим и разбираются
+            // «мир не поспевает», а не догадками. По умолчанию — Information, как было.
+            var verbose = Environment.GetCommandLineArgs().Contains("--verbose");
+
+            l.MinimumLevel.Is(verbose ? Serilog.Events.LogEventLevel.Debug : Serilog.Events.LogEventLevel.Information)
                 .WriteTo.Console()
                 .WriteTo.File(logFilePath, rollingInterval: RollingInterval.Day);
         });

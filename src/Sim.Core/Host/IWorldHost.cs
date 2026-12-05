@@ -27,6 +27,12 @@ public interface IWorldHost
     /// <summary>Во сколько раз мир идёт быстрее реального времени (1 — как в жизни).</summary>
     double SpeedMultiplier { get; set; }
 
+    /// <summary>
+    /// Сколько секунд мира проходит за один тик. На ×1 — 1/60; выше потолка частоты тиков
+    /// темп добирается именно шагом (`темп / частоту`), а не числом тиков.
+    /// </summary>
+    double DeltaSeconds { get; }
+
     void SpeedUp();
     void SlowDown();
     void ResetSpeed();
