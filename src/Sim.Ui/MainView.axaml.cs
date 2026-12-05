@@ -30,34 +30,42 @@ namespace SimUi;
 public partial class MainView : UserControl
 {
     /// <summary>
-    /// Сколько препятствий на эталонной карте 1000×1000. На другой размер пересчитывается
-    /// по площади (<see cref="WorldSettings.ObstaclesBudget"/>): на 500×500 их вчетверо меньше,
-    /// на 15000×15000 — в 225 раз больше.
+    /// Сколько препятствий на эталонной карте 1000×1000 — это один гектар (100 × 100 м),
+    /// ведь клетка — 10 см. На другой размер пересчитывается по площади
+    /// (<see cref="WorldSettings.ObstaclesBudget"/>): на 2000×2000 их вчетверо больше (200),
+    /// на 15000×15000 — в 225 раз (11 250).
+    ///
+    /// Было 160 — нормально для прежних «игрушечных» деревьев в 4–7 м и камней в 5–11 м.
+    /// С настоящими размерами (дерево 6–10 м) 160 штук на гектар — это сплошной лес:
+    /// 2/3 гектара под кронами, дома и жителям места нет. 50 даёт ~22% площади под лесом
+    /// и ~16 камней на гектар — рощи с прогалинами.
     /// </summary>
-    public const int DefaultObstacles = 160;
+    public const int DefaultObstacles = 50;
 
     /// <summary>
     /// Размеры карты в клетках — то, что можно выбрать в окне нового мира. Размер — это
-    /// настоящий размер мира: дом в 30 клеток на 500×500 занимает вдвое большую долю карты,
-    /// чем на 1000×1000, а на 15000×15000 — в 15 раз меньшую.
+    /// настоящий размер мира, а клетка — 10 см (см. <see cref="WorldSettings.CELL_METERS"/>):
+    /// 2000 — это 200 × 200 м, 15000 — 1.5 × 1.5 км. Мельче 2000 в списке нет: озеро
+    /// радиусом 30–55 м и русло шириной 12–22 м в 50–100 м просто не помещаются — на такой
+    /// карте от них оставались одни огрызки.
     /// </summary>
-    private static readonly int[] MapSides = [500, 1000, 2000, 5000, 10000, 15000];
+    private static readonly int[] MapSides = [2000, 5000, 10000, 15000];
 
     private static readonly string[] MapSizeNames =
-        ["500 × 500", "1000 × 1000", "2000 × 2000", "5000 × 5000", "10 000 × 10 000", "15 000 × 15 000"];
+        ["2000 × 2000 (200 м)", "5000 × 5000 (500 м)", "10 000 × 10 000 (1 км)", "15 000 × 15 000 (1.5 км)"];
 
-    /// <summary>Какой размер выбран по умолчанию (1000 × 1000).</summary>
-    private const int DefaultSizeIndex = 1;
+    /// <summary>Какой размер выбран по умолчанию (2000 × 2000 — 200 м).</summary>
+    private const int DefaultSizeIndex = 0;
 
     /// <summary>
-    /// «Обычный» мир: готовый, без настроек — 1000×1000, 20 жителей, ландшафт есть,
-    /// домов нет. С него приложение и стартует.
+    /// «Обычный» мир: готовый, без настроек — 2000×2000 (200 × 200 м), 20 жителей,
+    /// ландшафт есть, домов нет. С него приложение и стартует.
     /// </summary>
     public static WorldSettings NormalSettings => new(
         HumansCount: 20,
         ObstaclesCount: DefaultObstacles,
-        MapWidth: 1000,
-        MapHeight: 1000,
+        MapWidth: 2000,
+        MapHeight: 2000,
         Houses: false);
 
     /// <summary>Радиус попадания пальцем: на телефоне объект сам по себе мельче подушечки.</summary>
@@ -90,6 +98,13 @@ public partial class MainView : UserControl
 
     private bool _started;
     private bool _paused;
+
+    /// <summary>
+    /// Показывать ли траектории жителей. Флаг живёт в UI, а не в мире: новый мир — это
+    /// новый хост, и после старта мы просто переносим туда то, что выбрал человек
+    /// (см. <see cref="ApplyViewSettings"/>).
+    /// </summary>
+    private bool _showPaths = true;
 
     /// <summary>
     /// Рендерер пропускает кадр, если версия снапшота не изменилась. На паузе мир не
@@ -220,6 +235,7 @@ public partial class MainView : UserControl
         RefreshTimer.Start();
 
         ResetPointers();
+        ApplyViewSettings();
         UpdateViewHint();
         RefreshPanels();
     }
@@ -273,6 +289,10 @@ public partial class MainView : UserControl
         MapRenderer.Run();
 
         MapSizeText.Text = $"карта {_settings.MapWidth}×{_settings.MapHeight} клеток";
+
+        // траектории включает/выключает кнопка; рендерер только что создан — ставим ему
+        // флаг сразу, а миру об этом говорим в StartSimulation
+        MapRenderer.ShowPaths = _showPaths;
     }
 
     /// <summary>Масштаб экрана (DIP → физические пиксели) с текущего окна.</summary>
@@ -629,6 +649,64 @@ public partial class MainView : UserControl
 
     private void OnResetViewClick(object sender, RoutedEventArgs e) => ResetView();
 
+    // --- темп мира и траектории ----------------------------------------------
+
+    private void OnSlowDownClick(object sender, RoutedEventArgs e) => ChangeSpeed(host => host.SlowDown());
+
+    private void OnSpeedUpClick(object sender, RoutedEventArgs e) => ChangeSpeed(host => host.SpeedUp());
+
+    private void OnSpeedResetClick(object sender, RoutedEventArgs e) => ChangeSpeed(host => host.ResetSpeed());
+
+    /// <summary>
+    /// Поменять темп мира. Кнопка посередине показывает текущий темп и возвращает 1×;
+    /// рядом — «медленнее»/«быстрее» (шаг — вдвое, пределы 1/16…1024 от реального времени,
+    /// дальше кнопка просто ничего не меняет). От ×1 до ×1024 — десять нажатий.
+    /// </summary>
+    private void ChangeSpeed(Action<IWorldHost> change)
+    {
+        if (WorldHost is null)
+            return;
+
+        change(WorldHost);
+
+        UpdateSpeedLabel();
+        RefreshPanels();
+    }
+
+    private void UpdateSpeedLabel()
+    {
+        var speed = WorldHost?.SpeedMultiplier ?? 1.0;
+
+        // темп — степень двойки, поэтому медленный показываем дробью, а не «×0.06»
+        SpeedResetButton.Content = speed < 1
+            ? $"×1/{1 / speed:0}"
+            : $"×{speed:0}";
+    }
+
+    private void OnPathsClick(object sender, RoutedEventArgs e)
+    {
+        _showPaths = !_showPaths;
+        ApplyViewSettings();
+
+        ++_renderBump;
+    }
+
+    /// <summary>
+    /// Перенести настройки показа в только что созданный мир и рендерер. Вызывается после
+    /// каждого старта мира: новый хост — новые флаги, а выбор человека должен остаться.
+    /// </summary>
+    private void ApplyViewSettings()
+    {
+        if (MapRenderer is not null)
+            MapRenderer.ShowPaths = _showPaths;
+
+        if (WorldHost is not null)
+            WorldHost.PathsVisible = _showPaths;
+
+        PathsButton.Content = _showPaths ? "траектории: вкл" : "траектории: выкл";
+        UpdateSpeedLabel();
+    }
+
     private void ZoomStep(bool zoomIn)
     {
         if (MapRenderer is null)
@@ -718,7 +796,7 @@ public partial class MainView : UserControl
 
         try
         {
-            settings = custom ? ReadCustomSettings(out seed) : NormalSettings;
+            settings = ReadSettings(custom, out seed);
         }
         catch (Exception exception)
         {
@@ -744,9 +822,12 @@ public partial class MainView : UserControl
     }
 
     /// <summary>
-    /// Настройки из полей окна. Исключение — сообщение, которое можно показать в окне.
+    /// Настройки из полей окна. Размер мира и число жителей — общие для обоих видов;
+    /// разница только в том, что «обычный» готовый мир без домов, а «настраиваемый»
+    /// получает дома, выбор препятствий и сид.
+    /// Исключение — сообщение, которое можно показать в окне.
     /// </summary>
-    private WorldSettings ReadCustomSettings(out int? seed)
+    private WorldSettings ReadSettings(bool custom, out int? seed)
     {
         int side;
         int humans;
@@ -757,7 +838,9 @@ public partial class MainView : UserControl
             var sizeIndex = Math.Clamp(MapSizeBox.SelectedIndex, 0, MapSides.Length - 1);
             side = MapSides[sizeIndex];
             humans = (int)Math.Clamp(HumansBox.Value ?? 20m, 1m, 200m);
-            obstacles = ObstaclesBox.IsChecked == true ? DefaultObstacles : 0;
+
+            // «обычный» мир всегда с ландшафтом: это готовый мир для гуляния, а не пустой полигон
+            obstacles = custom && ObstaclesBox.IsChecked != true ? 0 : DefaultObstacles;
         }
         catch (Exception exception)
         {
@@ -765,16 +848,18 @@ public partial class MainView : UserControl
         }
 
         // сид: пусто — случайный. Без явного сида новый мир каждый раз другой.
+        // У «обычного» мира поля сида нет — там всегда случайный.
         seed = null;
 
-        if (string.IsNullOrWhiteSpace(SeedBox.Text))
-            return new WorldSettings(humans, obstacles, side, side);
+        if (custom && !string.IsNullOrWhiteSpace(SeedBox.Text))
+        {
+            if (!int.TryParse(SeedBox.Text.Trim(), out var parsedSeed))
+                throw new InvalidOperationException("Сид должен быть целым числом (или пустым — тогда случайный).");
 
-        if (!int.TryParse(SeedBox.Text.Trim(), out var parsedSeed))
-            throw new InvalidOperationException("Сид должен быть целым числом (или пустым — тогда случайный).");
+            seed = parsedSeed;
+        }
 
-        seed = parsedSeed;
-        return new WorldSettings(humans, obstacles, side, side);
+        return new WorldSettings(humans, obstacles, side, side, Houses: custom);
     }
 
     private void ShowNewWorldError(string message)
@@ -856,4 +941,12 @@ public partial class MainView : UserControl
     internal ZoomCalculator ZoomForTests => ZoomCalc;
 
     internal PanCalculator PanForTests => PanCalc;
+
+    internal MapRenderer MapRendererForTests => MapRenderer;
+
+    /// <summary>
+    /// Нарисовать кадр, не дожидаясь изменения мира. Нужно тестам: на паузе версия
+    /// снапшота стоит, и смену способа показа (тинт суток) без этого не увидеть.
+    /// </summary>
+    internal void RedrawForTests() => ++_renderBump;
 }

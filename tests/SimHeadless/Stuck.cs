@@ -27,7 +27,15 @@ namespace SimHeadless;
 internal static class Stuck
 {
     private const int SampleEveryTicks = 6;      // 0.1 с при 60 Гц
-    private const double StillThreshold = 0.001; // 1 клетка на 1000-й карте
+
+    /// <summary>
+    /// «Не сдвинулся» — это меньше десятой доли того, что житель должен пройти за сэмпл.
+    ///
+    /// Раньше здесь стояло 1 клетка на 1000-й карте, но после перехода на реальные
+    /// скорости (0.15–0.3 клетки за тик) в воде (×0.5) и в лесу (×0.25) за 0.1 с
+    /// он проходит меньше клетки — и нормальный шаг считался простоем.
+    /// </summary>
+    private const double StillShareOfStep = 0.1;
 
     /// <summary>Простой дольше этого (в тиках) — уже застревание, а не ожидание маршрута.</summary>
     private const int StuckTicks = 2 * World.TICKS_PER_SECOND;
@@ -127,13 +135,14 @@ internal static class Stuck
                         homeVisits[id] = homeVisits.GetValueOrDefault(id) + 1;
                 }
 
-                // отдых дома — это не простой: житель внутри и стоять должен
-                if (inside)
+                // отдых и сон — не простой: житель стоит по делу (дома, на отдыхе, во сне)
+                if (inside || human.Activity != HumanActivity.Walking)
                 {
                     restTicks[id] = restTicks.GetValueOrDefault(id) + 1;
                     still[id] = 0;
                 }
-                else if (previous.TryGetValue(id, out var last) && (pos - last).Length < StillThreshold)
+                else if (previous.TryGetValue(id, out var last)
+                    && (pos - last).Length < human.Speed * SampleEveryTicks * StillShareOfStep)
                 {
                     still[id] = still.GetValueOrDefault(id) + 1;
 
@@ -175,7 +184,8 @@ internal static class Stuck
 
             Console.WriteLine($"{id,-11} {human.Name,-16} {moved.GetValueOrDefault(id) * 1000,6:0} {idleTicks,8} "
                 + $"{homeVisits.GetValueOrDefault(id),6} {(human.IsOutside ? human.CurrentTaskTitle : "дома"),-16} "
-                + $"{terrain.SpeedFactorAt(pos),4:0.00}      {house}");
+                + $"{terrain.SpeedFactorAt(pos),4:0.00}      {house}  "
+                + $"жажда {human.Thirst * 100,3:0}%  усталость {human.Fatigue * 100,3:0}%");
 
             if (idleTicks >= StuckTicks)
             {
@@ -192,7 +202,8 @@ internal static class Stuck
         Console.WriteLine();
         Console.WriteLine($"итог: сдвинулись {idle} из {world.Objects.Values.OfType<Human>().Count()}; "
             + $"стояли дольше {StuckTicks / World.TICKS_PER_SECOND} с: {stuck}; "
-            + $"отдыхов дома: {restTicks.Count}, визитов домой: {homeVisits.Values.Sum()}");
+            + $"сэмплов отдыха/сна: {restTicks.Values.Sum()}, визитов домой: {homeVisits.Values.Sum()}; "
+            + $"время: {world.ClockText} ({(world.IsNight ? "ночь" : "день")})");
 
         host.StopAsync().GetAwaiter().GetResult();
         host.Dispose();

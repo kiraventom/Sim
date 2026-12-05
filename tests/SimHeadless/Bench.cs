@@ -127,7 +127,8 @@ internal static class Bench
 
         // размер жителя — в клетках, а не в долях карты: мир бывает от 500 до 15000
         var humanSize = settings.CellsSize(Human.SIZE_CELLS);
-        var nominalStep = settings.Cells(2.5);   // шаг жителя в клетках, а не в долях карты
+        // шаг жителя за тик при ходьбе ~1.35 м/с: 0.15–0.3 клетки, а не в долях карты
+        var nominalStep = settings.CellsPerTick(1.35);
         var random = new Random(12345);
 
         var shortPaths = new List<double>();
@@ -256,7 +257,7 @@ internal static class Bench
     /// Это главный показатель «плывёт скорость или нет»: шаг жителя фиксирован за тик,
     /// поэтому фактическая частота тиков = фактическая скорость жителей.
     /// </summary>
-    public static int RunLive(bool big, int size = 1000, int obstacles = 160)
+    public static int RunLive(bool big, int size = 1000, int obstacles = 160, double speed = 1)
     {
         var settings = big
             ? new WorldSettings(HumansCount: 30, ObstaclesCount: obstacles, MapWidth: size, MapHeight: size)
@@ -265,6 +266,9 @@ internal static class Bench
         var host = Sim.Host.HostBuilder.Create().UseSettings(settings).Build();
         var world = host.Services.GetRequiredService<World>();
         var worldHost = host.Services.GetServices<IHostedService>().OfType<IWorldHost>().First();
+
+        // темп ставим до старта: на ×1024 интересно, сколько тиков мир отдаёт на самом деле
+        worldHost.SpeedMultiplier = speed;
 
         var ticks = 0;
         world.AfterTick += () => Interlocked.Increment(ref ticks);
@@ -291,10 +295,10 @@ internal static class Bench
 
         var sorted = rates.OrderBy(rate => rate).ToArray();
 
-        Console.WriteLine($"мир: {settings.HumansCount} жителей, {settings.ObstaclesCount} препятствий, {settings.MapWidth}×{settings.MapHeight}");
+        Console.WriteLine($"мир: {settings.HumansCount} жителей, {settings.ObstaclesCount} препятствий, {settings.MapWidth}×{settings.MapHeight}, темп ×{speed:0.##}");
         Console.WriteLine($"такт: {string.Join(" ", rates.Select(rate => rate.ToString()))}");
         Console.WriteLine($"тиков/с: медиана {sorted[sorted.Length / 2]:0}, минимум {sorted[0]}, максимум {sorted[^1]},"
-                          + $" среднее {rates.Average():0.0} (номинал {World.TICKS_PER_SECOND})");
+                          + $" среднее {rates.Average():0.0} (номинал {World.TICKS_PER_SECOND * speed:0})");
         Console.WriteLine(worldHost.GetWorldInfo().Replace(Environment.NewLine, " | "));
 
         host.StopAsync().GetAwaiter().GetResult();
