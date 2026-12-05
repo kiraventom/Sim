@@ -27,15 +27,77 @@ internal class WorldHost(
     EntityBuilder entityBuilder,
     ObjectInfoBuilder infoBuilder,
     WorldSettings settings,
+    ViewPreferences viewPreferences,
     HumanFactory humanFactory,
     ObstacleFactory obstacleFactory,
     BuildingFactory buildingFactory) : BackgroundService, IWorldHost
 {
-    private double SpeedMod = 1.0;
-    private int Interval => Math.Max(1, (int)((1000.0 * SpeedMod) / World.TICKS_PER_SECOND));
+    /// <summary>
+    /// Самый медленный темп: в 16 раз медленнее реального времени (1 тик = 16/60 с мира).
+    /// Ниже смысла нет — прогулка занимала бы часы.
+    /// </summary>
+    public const double MIN_SPEED = 1.0 / 16;
+
+    /// <summary>
+    /// Самый быстрый темп: в 1024 раза быстрее реального времени (сутки за 84 секунды).
+    ///
+    /// Таймер не пытается оттикать 61 440 тиков в секунду по одному: на таком темпе
+    /// проход потока мира натикает столько тиков, сколько успеет за
+    /// <see cref="PUMP_BUDGET_MILLISECONDS"/> (см. <see cref="Pump"/>). Если устройство
+    /// медленнее — мир честно отстаёт от расписания, и это видно в панели («Тик: N/с»
+    /// против номинальных 1024×60). Иначе кнопка «быстрее» молча перестала бы что-то менять.
+    /// </summary>
+    public const double MAX_SPEED = 1024.0;
+
+    /// <summary>Во сколько раз мир быстрее реального времени: 1 — как в жизни.</summary>
+    private double _speed = 1.0;
+
+    /// <summary>Тиков в секунду реального времени при текущем темпе.</summary>
+    private double TicksPerSecond => World.TICKS_PER_SECOND * _speed;
+
+    /// <summary>
+    /// Период пробуждения потока мира. На ×1 это 16.7 мс (60 тиков в секунду), на большом
+    /// темпе — 4 мс: тогда за один проход надо натикать несколько тиков (на ×1024 — сотни).
+    /// Ниже 4 мс таймер не опускаем: его точность на телефоне хуже, и проснуться
+    /// 60 000 раз в секунду всё равно не выйдет.
+    /// </summary>
+    private const double MIN_INTERVAL_MILLISECONDS = 4;
+
+    /// <summary>Самый медленный темп (×1/16) — одно пробуждение раз в четверть секунды.</summary>
+    private const double MAX_INTERVAL_MILLISECONDS = 250;
+
+    private double Interval => Math.Clamp(1000.0 / TicksPerSecond, MIN_INTERVAL_MILLISECONDS, MAX_INTERVAL_MILLISECONDS);
+
+    /// <summary>
+    /// Сколько тиков можно копить «в долг»: четверть секунды реального времени. Без потолка
+    /// после подвисания (сборка мусора, переключение задачи) мир бросался бы догонять
+    /// расписание тысячами тиков подряд и висел бы ещё дольше.
+    /// </summary>
+    private const double MAX_DEBT_SECONDS = 0.25;
+
+    /// <summary>
+    /// Сколько миллисекунд за один проход разрешено тикать миру. Это не экономия,
+    /// а вежливость: на ×1024 тиков нужно столько, что без потолка поток мира
+    /// не отдавал бы управление ни рендеру, ни панели, ни остановке хоста.
+    /// </summary>
+    private const double PUMP_BUDGET_MILLISECONDS = 12;
+
+    /// <summary>Потолок числа тиков за проход (на случай крайне дешёвого тика).</summary>
+    private const int MAX_TICKS_PER_PUMP = 2000;
+
+    private readonly Stopwatch _realWatch = Stopwatch.StartNew();
+
+    /// <summary>Сколько тиков «по расписанию» уже накопилось и ещё не оттикано.</summary>
+    private double _tickDebt;
+
+    /// <summary>Момент прошлого прохода в секундах — по нему считается долг по тикам.</summary>
+    private double _lastPumpSeconds;
 
     private bool _isPaused = false;
     private int _selectedIndex = -1;
+
+    /// <summary>Показ поменялся — надо пересобрать снапшот даже на паузе.</summary>
+    private volatile bool _viewDirty;
 
     // --- замеры частоты тиков ------------------------------------------------
 
@@ -46,7 +108,6 @@ internal class WorldHost(
     /// замедляются и ускоряются все одновременно» — это всегда про частоту тиков.
     /// Без этого числа с телефона нельзя понять, виноват тик или отрисовка.
     /// </summary>
-    private const double PeriodMilliseconds = 1000.0 / World.TICKS_PER_SECOND;
     private const int TICK_SAMPLES = 120;
 
     private readonly double[] _tickMs = new double[TICK_SAMPLES];
@@ -72,6 +133,33 @@ internal class WorldHost(
     public void UpdateSnapshot(EntitySnapshot snapshot) => cache.UpdateSnapshot(snapshot);
 
     public void TogglePause() => _isPaused = !_isPaused;
+
+    /// <summary>
+    /// Во сколько раз мир быстрее реального времени. Сеттер нужен замерам
+    /// (<c>--live --speed=1024</c>) и тестам: кнопки меняют темп вдвое и до нужного
+    /// значения доходят десятью нажатиями.
+    /// </summary>
+    public double SpeedMultiplier
+    {
+        get => _speed;
+        set => _speed = Math.Clamp(value, MIN_SPEED, MAX_SPEED);
+    }
+
+    public bool PathsVisible
+    {
+        get => viewPreferences.PathsVisible;
+        set
+        {
+            if (viewPreferences.PathsVisible == value)
+                return;
+
+            viewPreferences.PathsVisible = value;
+
+            // снапшот пересоберёт поток мира (см. ExecuteAsync): на паузе тиков нет,
+            // и без этого на экране остались бы старые линии
+            _viewDirty = true;
+        }
+    }
 
     public void SelectNextObject()
     {
@@ -128,7 +216,8 @@ internal class WorldHost(
         return
             $"""
             Пауза: {_isPaused}
-            Скорость: {(1.0 / SpeedMod):0.##}x ({Interval} мс на тик, {World.TICKS_PER_SECOND} тиков/с)
+            Скорость: {_speed:0.##}× ({TicksPerSecond:0} тиков/с, шаг {Interval:0.#} мс)
+            Время: {world.ClockText} ({(world.IsNight ? "ночь" : "день")})
             {TickInfo}
             Карта: {settings.MapWidth}×{settings.MapHeight} клеток
             Жителей: {world.Objects.Values.OfType<Human>().Count()}
@@ -152,22 +241,25 @@ internal class WorldHost(
             if (_tickFilled == 0)
                 return "Тик: — (ещё не мерил)";
 
+            // сравнивать надо с периодом ПРИ ТЕКУЩЕМ ТЕМПЕ: на ×1024 тик должен
+            // укладываться в 0.016 мс, а не в 16.7 — иначе строка врёт «всё хорошо»
+            var period = 1000.0 / TicksPerSecond;
             var late = 0;
 
             for (int i = 0; i < _tickFilled; ++i)
             {
-                if (_tickMs[i] > PeriodMilliseconds)
+                if (_tickMs[i] > period)
                     ++late;
             }
 
-            return $"Тик: {_ticksPerSecond}/с, медиана {Percentile(0.5):0.0} мс,"
-                + $" p99 {_tickMsP99:0.0}, макс {_tickMsMax:0.0}"
-                + $" (дольше {(int)PeriodMilliseconds} мс: {late} из {_tickFilled})";
+            return $"Тик: {_ticksPerSecond}/с, медиана {Percentile(0.5):0.00} мс,"
+                + $" p99 {_tickMsP99:0.00}, макс {_tickMsMax:0.00}"
+                + $" (дольше {period:0.00} мс: {late} из {_tickFilled})";
         }
     }
 
-    /// <summary>Записать длительность тика и раз в секунду пересчитать сводку.</summary>
-    private void AccountTick(double milliseconds)
+    /// <summary>Записать цену тика (среднюю по проходу) и раз в секунду пересчитать сводку.</summary>
+    private void AccountTick(double milliseconds, int ticks)
     {
         _tickMs[_tickIndex] = milliseconds;
         _tickIndex = (_tickIndex + 1) % TICK_SAMPLES;
@@ -175,7 +267,7 @@ internal class WorldHost(
         if (_tickFilled < TICK_SAMPLES)
             ++_tickFilled;
 
-        ++_ticksSinceMark;
+        _ticksSinceMark += ticks;
 
         var now = Stopwatch.GetTimestamp();
         var elapsed = (now - _sampleMark) / (double)Stopwatch.Frequency;
@@ -219,20 +311,72 @@ internal class WorldHost(
     {
         PlaceObjects();
 
+        // расстановка мира занимает секунды (на большой карте — десятки): без этой строки
+        // первый же проход счёл бы всё это время «долгом» и бросился догонять расписание
+        _lastPumpSeconds = _realWatch.Elapsed.TotalSeconds;
+
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(Interval));
 
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
-            if (!_isPaused)
+            Pump();
+
+            if (_isPaused && _viewDirty)
             {
-                _tickWatch.Restart();
-                world.Tick();
-                _tickWatch.Stop();
-                AccountTick(_tickWatch.Elapsed.TotalMilliseconds);
+                _viewDirty = false;
+                cache.Refresh();
             }
 
             timer.Period = TimeSpan.FromMilliseconds(Interval);
         }
+    }
+
+    /// <summary>
+    /// Один проход потока мира: натикать столько тиков, сколько набежало реального времени
+    /// по расписанию (<see cref="TicksPerSecond"/>). Долг по тикам считается по настоящим
+    /// часам, а не по периоду таймера: таймер на телефоне просыпается с дрожью, и без этого
+    /// мир на ×1 то отставал бы, то догонял.
+    ///
+    /// На ×1024 за проход нужно ~250 тиков, и это больше, чем успевает 2-ядерный телефон.
+    /// Поэтому у прохода есть бюджет по времени: не успели — остаток долга переносится,
+    /// а превышение — отбрасывается (мир отстаёт, но не висит).
+    /// </summary>
+    private void Pump()
+    {
+        var now = _realWatch.Elapsed.TotalSeconds;
+        var elapsed = Math.Min(Math.Max(0, now - _lastPumpSeconds), MAX_DEBT_SECONDS);
+        _lastPumpSeconds = now;
+
+        if (_isPaused)
+        {
+            _tickDebt = 0;
+            return;
+        }
+
+        _viewDirty = false;   // тик и так пересоберёт снапшот в конце
+
+        var rate = TicksPerSecond;
+
+        _tickDebt = Math.Min(_tickDebt + elapsed * rate, rate * MAX_DEBT_SECONDS + 1);
+
+        var ticks = 0;
+
+        _tickWatch.Restart();
+
+        while (_tickDebt >= 1 && ticks < MAX_TICKS_PER_PUMP)
+        {
+            world.Tick();
+            _tickDebt -= 1;
+            ++ticks;
+
+            if (_tickWatch.Elapsed.TotalMilliseconds >= PUMP_BUDGET_MILLISECONDS)
+                break;
+        }
+
+        _tickWatch.Stop();
+
+        if (ticks > 0)
+            AccountTick(_tickWatch.Elapsed.TotalMilliseconds / ticks, ticks);
     }
 
     /// <summary>
@@ -311,8 +455,14 @@ internal class WorldHost(
         return text.ToString();
     }
 
-    /// <summary>Сколько раз пробуем поставить объект, прежде чем сдаться.</summary>
-    private const int PLACE_ATTEMPTS = 3;
+    /// <summary>
+    /// Сколько раз пробуем поставить объект, прежде чем сдаться.
+    ///
+    /// Было 3 — для пустой карты хватало, а в плотном мире (большое озеро и густой лес
+    /// на маленькой карте) дом 10×10 м с трёх случайных попыток не находил свободного
+    /// места, и в мире не оставалось ни одного жителя.
+    /// </summary>
+    private const int PLACE_ATTEMPTS = 12;
 
     /// <summary>
     /// Дома вместе с их будущими жителями: дом ставим до пересчёта сетки, жителя — после,
@@ -406,20 +556,9 @@ internal class WorldHost(
         return false;
     }
 
-    public void SpeedUp()
-    {
-        var speedMod = SpeedMod * 0.5;
-        SpeedMod = speedMod < 0.05 ? 0.05 : speedMod;
-    }
+    public void SpeedUp() => _speed = Math.Min(_speed * 2, MAX_SPEED);
 
-    public void SlowDown()
-    {
-        var speedMod = SpeedMod * 2;
-        SpeedMod = speedMod > 50 ? 50 : speedMod;
-    }
+    public void SlowDown() => _speed = Math.Max(_speed / 2, MIN_SPEED);
 
-    public void ResetSpeed()
-    {
-        SpeedMod = 1.0;
-    }
+    public void ResetSpeed() => _speed = 1.0;
 }

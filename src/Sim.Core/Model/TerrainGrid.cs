@@ -20,8 +20,18 @@ internal sealed class TerrainGrid(Map map, WorldSettings settings) : ICostField
     private const byte BLOCKED = 0;
     private const byte LAKE_MARKER = 255;
 
+    /// <summary>Отметка проходимой воды: мелководье озера и русло реки (×0.5 скорости).</summary>
+    private static readonly byte WATER = (byte)Math.Round(TerrainRules.WaterSpeedFactor * 100);
+
     private readonly List<RiverObstacle> _rivers = [];
     private readonly List<LakeObstacle> _lakes = [];
+
+    /// <summary>
+    /// Клетки, где можно стоять в воде. Нужны жителям: «дойти до ближайшего источника
+    /// воды» — это поиск по этому списку, а не перебор всей сетки. Список собирается
+    /// в <see cref="Build"/> после всех масок: заливка камней могла отрезать часть берега.
+    /// </summary>
+    private readonly List<int> _waterCells = [];
 
     private byte[] _speed = [];
     private int _size;
@@ -45,6 +55,45 @@ internal sealed class TerrainGrid(Map map, WorldSettings settings) : ICostField
         SmoothLakes();
         MarkBlockers();
         ClearancePass();
+        CollectWater();
+    }
+
+    /// <summary>Собрать проходимые клетки воды в список — по нему ищется ближайший водопой.</summary>
+    private void CollectWater()
+    {
+        _waterCells.Clear();
+
+        for (int i = 0; i < _speed.Length; ++i)
+        {
+            if (_speed[i] == WATER)
+                _waterCells.Add(i);
+        }
+    }
+
+    /// <summary>
+    /// Ближайшая точка проходимой воды (мелководье озера или русло реки). Возвращает
+    /// <see cref="Point.INVALID"/>, если воды на карте нет вовсе.
+    /// </summary>
+    public Point NearestWaterPoint(Point from)
+    {
+        var best = Point.INVALID;
+        var bestDistance = double.MaxValue;
+
+        foreach (var cell in _waterCells)
+        {
+            var center = CellCenter(cell);
+            var dx = center.X - from.X;
+            var dy = center.Y - from.Y;
+            var distance = dx * dx + dy * dy;
+
+            if (distance >= bestDistance)
+                continue;
+
+            bestDistance = distance;
+            best = center;
+        }
+
+        return best;
     }
 
     /// <summary>
@@ -326,7 +375,7 @@ internal sealed class TerrainGrid(Map map, WorldSettings settings) : ICostField
                 var ny = y + dy;
 
                 if (nx < 0 || ny < 0 || nx >= _size || ny >= _size)
-                    return true;
+                    continue;   // за краем карты не берег: озеро, срезанное границей, там глубокое
 
                 if (_speed[ny * _size + nx] != LAKE_MARKER)
                     return true;

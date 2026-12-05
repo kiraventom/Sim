@@ -13,13 +13,20 @@ internal class EntityBuilder
     private readonly WorldSettings settings;
     private readonly World world;
     private readonly Map map;
+    private readonly Sim.Host.ViewPreferences viewPreferences;
 
-    public EntityBuilder(ILogger<EntityBuilder> logger, WorldSettings settings, World world, Map map)
+    public EntityBuilder(
+        ILogger<EntityBuilder> logger,
+        WorldSettings settings,
+        World world,
+        Map map,
+        Sim.Host.ViewPreferences viewPreferences)
     {
         this.logger = logger;
         this.settings = settings;
         this.world = world;
         this.map = map;
+        this.viewPreferences = viewPreferences;
     }
 
     /// <summary>
@@ -54,6 +61,10 @@ internal class EntityBuilder
     {
         snapshot.Clear();
 
+        // время суток — до проверки готовности: тинт дня/ночи нужен и в первом кадре
+        snapshot.Daylight = world.Daylight;
+        snapshot.WorldHours = world.HoursOfDay;
+
         if (!WorldReady)
             return snapshot;
 
@@ -75,7 +86,11 @@ internal class EntityBuilder
             if (human.Path is Path path)
             {
                 snapshot.Add(new HumanEntity(human.Id, absRect, human.Name));
-                AddPath(snapshot, human.Id, path);
+
+                // траектории можно выключить кнопкой: тогда их и не собираем — на большой
+                // карте сегментов маршрутов сотни, и строить их в каждом кадре впустую обидно
+                if (viewPreferences.PathsVisible)
+                    AddPath(snapshot, human.Id, path);
             }
             else if (human.IsOutside)
             {
