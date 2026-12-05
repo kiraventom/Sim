@@ -27,6 +27,9 @@ public static class Brushes
 
     public static SKPaint Rock { get; } = new SKPaint { Color = new SKColor(0x76, 0x72, 0x6C) };
     public static SKPaint Forest { get; } = new SKPaint { Color = new SKColor(0x24, 0x5C, 0x33) };
+
+    /// <summary>Ствол дерева: тёмное пятно в центре кроны — единственное непроходимое в дереве.</summary>
+    public static SKPaint Trunk { get; } = new SKPaint { Color = new SKColor(0x3B, 0x2A, 0x1C) };
     public static SKPaint Lake { get; } = new SKPaint { Color = new SKColor(0x1D, 0x4E, 0x8C) };
     public static SKPaint River { get; } = new SKPaint { Color = new SKColor(0x2C, 0x84, 0xC4) };
     public static SKPaint Building { get; } = new SKPaint { Color = SKColors.Azure };
@@ -41,16 +44,19 @@ public static class Brushes
 
     public static SKPaint SelectedRock { get; } = ApplySelection(Rock);
     public static SKPaint SelectedForest { get; } = ApplySelection(Forest);
+    public static SKPaint SelectedTrunk { get; } = ApplySelection(Trunk);
     public static SKPaint SelectedLake { get; } = ApplySelection(Lake);
     public static SKPaint SelectedRiver { get; } = ApplySelection(River);
 
-    /// <summary>Цвет препятствия по типу: озеро синее, река голубая, лес зелёный, камень серый.</summary>
+    /// <summary>Цвет препятствия по типу: озеро синее, река голубая, крона зелёная, ствол тёмный, камень серый.</summary>
     public static SKPaint ObstaclePaint(ObstacleKind kind, bool selected) => (kind, selected) switch
     {
         (ObstacleKind.Rock, false) => Rock,
         (ObstacleKind.Rock, true) => SelectedRock,
         (ObstacleKind.Forest, false) => Forest,
         (ObstacleKind.Forest, true) => SelectedForest,
+        (ObstacleKind.Trunk, false) => Trunk,
+        (ObstacleKind.Trunk, true) => SelectedTrunk,
         (ObstacleKind.Lake, false) => Lake,
         (ObstacleKind.Lake, true) => SelectedLake,
         (ObstacleKind.River, false) => River,

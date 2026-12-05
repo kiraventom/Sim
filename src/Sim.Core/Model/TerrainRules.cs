@@ -6,10 +6,12 @@ namespace Sim.Model;
 /// </summary>
 internal static class TerrainRules
 {
-    /// <summary>Скорость в лесу: «замедление на 75%» — то есть четверть обычной.</summary>
-    public const double ForestSpeedFactor = 0.25;
-
-    /// <summary>Скорость на мелководье (берег озера) и в реке.</summary>
+    /// <summary>
+    /// Скорость на мелководье (берег озера) и в реке.
+    ///
+    /// Замедления в лесу здесь больше нет (2026-12-05): крона дерева — не препятствие,
+    /// под ней скорость обычная, а непроходим только ствол.
+    /// </summary>
     public const double WaterSpeedFactor = 0.5;
 
     /// <summary>Ширина проходимой прибрежной полосы как доля размера самого озера.</summary>

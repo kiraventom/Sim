@@ -1,6 +1,7 @@
 ﻿using Avalonia.Platform;
 using Sim.Geometry;
 using Sim.Model.Entities;
+using Sim.Model.Objects.Obstacles;
 using SkiaSharp;
 using System;
 using System.Diagnostics;
@@ -270,10 +271,17 @@ public abstract class Renderer
         PanCalc.SetAbsTopLeft(clamped, Width, Height);
     }
 
-    private void DrawEntities(int selectedObjectId, SKCanvas canvas)
+    /// <summary>
+    /// Нарисовать препятствия одного слоя: кроны (<paramref name="crowns"/>) или всё
+    /// остальное. Два слоя — только ради порядка: крона — фон для ствола.
+    /// </summary>
+    private void DrawObstacles(int selectedObjectId, SKCanvas canvas, bool crowns)
     {
         foreach (var entity in _snapshot.Obstacles)
         {
+            if ((entity.Kind == ObstacleKind.Forest) != crowns)
+                continue;
+
             var isSelected = entity.ObjectId == selectedObjectId;
             var brush = Brushes.ObstaclePaint(entity.Kind, isSelected);
 
@@ -284,6 +292,14 @@ public abstract class Renderer
             if (isSelected)
                 DrawInfo(canvas, rect, entity.ObjectId);
         }
+    }
+
+    private void DrawEntities(int selectedObjectId, SKCanvas canvas)
+    {
+        // Кроны — первыми, всё остальное поверх них: ствол стоит в центре кроны и должен
+        // быть виден (он единственный непроходимый), житель под кроной — тоже.
+        DrawObstacles(selectedObjectId, canvas, crowns: true);
+        DrawObstacles(selectedObjectId, canvas, crowns: false);
 
         if (DrawPaths)
         {
