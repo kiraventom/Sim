@@ -138,6 +138,12 @@ internal sealed class PathProfiler(ILoggerFactory loggerFactory, PathFinder find
         var hasPenalized = finder.TryFind(from, to, terrain, PathOptions.Penalized, nominalStep, deadline, out var penalized, out var penalizedTime);
         var aborted = finder.LastSearchAborted;
 
+        // поиск не достроен до цели — отдаём то, что есть (частичный маршрут до края
+        // раскрытой области) и не сравниваем его с другими профилями: части пути короче
+        // целого, и «правило вдвое» на нём сравнивало бы несравнимое
+        if (hasPenalized && aborted)
+            return new PathProfile(PathProfileKind.Penalized, penalized);
+
         if (hasPenalized && IsAllGreen(penalized))
             return new PathProfile(PathProfileKind.Green, penalized);
 
@@ -146,6 +152,10 @@ internal sealed class PathProfiler(ILoggerFactory loggerFactory, PathFinder find
 
         var hasGreen = finder.TryFind(from, to, terrain, PathOptions.Green, nominalStep, deadline, out var green, out var greenTime);
         aborted |= finder.LastSearchAborted;
+
+        if (hasGreen && aborted)
+            return new PathProfile(PathProfileKind.Green, green);
+
         var directTime = (to - from).Length;
 
         // 3. Чистый маршрут почти не длиннее прямой — через лес вдвое быстрее не выйдет.
