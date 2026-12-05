@@ -51,6 +51,34 @@ public class Path
             TargetNode = TargetNode?.Next;
     }
 
+    /// <summary>
+    /// Куда целиться при шаге длиной <paramref name="stepLength"/>.
+    ///
+    /// Зачем: узлы маршрута стоят через 5–20 клеток, а на высоком темпе (шаг мира больше
+    /// 1/60) один шаг жителя — десятки клеток. Старое правило «сдвинуть курсор, если позиция
+    /// совпала с узлом» на таком шаге не срабатывает никогда: житель целится в узел, который
+    /// уже под ногами, и ползёт по узлам вместо того, чтобы идти.
+    ///
+    /// Поэтому курсор сразу едет вперёд — до самого дальнего узла, который не дальше шага.
+    /// Проверку «нет ли стены» это не отменяет: шаг всё равно режется по местности
+    /// (см. Movable.ClipStep), а непроходимый участок даёт пересборку маршрута.
+    /// </summary>
+    public Point AimPoint(Point currentPos, double stepLength)
+    {
+        while (TargetNode is not null)
+        {
+            var distance = (TargetNode.Value - currentPos).Length;
+
+            // узел дальше шага (или это конец маршрута) — целимся в него
+            if (distance > stepLength || TargetNode.Next is null)
+                return TargetNode.Value;
+
+            TargetNode = TargetNode.Next;
+        }
+
+        return currentPos;
+    }
+
     internal LinkedListNode<Point> AddAfter(LinkedListNode<Point> nodeToAddAfter, Point point)
     {
         var newNode = Points.AddAfter(nodeToAddAfter, point);

@@ -84,7 +84,7 @@ internal sealed class Needs
     /// Случилось ли прерывание за <paramref name="seconds"/> секунд при такой потребности.
     /// </summary>
     public static bool Roll(double need, double seconds) =>
-        need > 0 && RND.Double() < InterruptChance(need) * seconds;
+        need > 0 && RND.Double() < Math.Min(1.0, InterruptChance(need) * seconds);
 
     /// <summary>Тестовый крючок: сразу поставить потребности (нужно --probe).</summary>
     internal void Set(double thirst, double fatigue)
