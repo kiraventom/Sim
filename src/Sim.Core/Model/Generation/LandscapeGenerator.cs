@@ -26,16 +26,64 @@ internal readonly struct LandscapeItem(ObstacleKind kind, Rect[] parts, Point fl
 /// * лес — плотные кластеры мелких деревьев;
 /// * камни — небольшие, разбросаны по карте.
 ///
+/// Все размеры заданы **в клетках** и переводятся в координаты карты через
+/// <see cref="WorldSettings.Cells"/>: на карте 500×500 дерево в 15 клеток — это 3% её
+/// ширины, на 15000×15000 — 0.1%. Число препятствий приходит уже пересчитанным по площади
+/// (<see cref="WorldSettings.ObstaclesBudget"/>), поэтому плотность леса и камней на любой
+/// карте одна и та же — как на эталонной 1000×1000.
+///
 /// Генератор сам следит, чтобы фигуры не налезали друг на друга и не вылезали за карту.
+/// Проверка наложения идёт через свою сетку <see cref="RectGrid"/>: на 15000×15000
+/// препятствий десятки тысяч, и перебор всех уже поставленных был бы квадратичным.
 /// </summary>
-internal sealed class LandscapeGenerator
+internal sealed class LandscapeGenerator(WorldSettings settings)
 {
-    private const double MAP_MARGIN = 0.02;
-
     /// <summary>Сколько бюджета препятствий уходит в лес, остальное — камни.</summary>
     private const double FOREST_SHARE = 0.68;
 
-    private readonly List<Rect> _taken = [];
+    // --- размеры в клетках эталонного мира 1000×1000 -------------------------
+
+    private const double MAP_MARGIN_CELLS = 20;
+    private const double BORDER_INSET_CELLS = 1;
+
+    private const double LAKE_RADIUS_MIN_CELLS = 90;
+    private const double LAKE_RADIUS_MAX_CELLS = 150;
+    private const double LAKE_FALLBACK_RADIUS_CELLS = 90;
+
+    private const double RIVER_MIN_DISTANCE_CELLS = 350;
+    private const double RIVER_AMPLITUDE_MIN_CELLS = 30;
+    private const double RIVER_AMPLITUDE_MAX_CELLS = 75;
+    private const double RIVER_WIDTH_MIN_CELLS = 14;
+    private const double RIVER_WIDTH_MAX_CELLS = 24;
+    private const double RIVER_FALLBACK_AMPLITUDE_CELLS = 20;
+    private const double RIVER_FALLBACK_WIDTH_CELLS = 18;
+
+    private const double TREE_SIZE_MIN_CELLS = 11;
+    private const double TREE_SIZE_MAX_CELLS = 19;
+    private const double FOREST_CLUSTER_RADIUS_MIN_CELLS = 32;
+    private const double FOREST_CLUSTER_RADIUS_MAX_CELLS = 65;
+
+    /// <summary>Сколько деревьев в одном кластере (среднее).</summary>
+    private const int TREES_PER_CLUSTER = 11;
+
+    private const double ROCK_SIZE_MIN_CELLS = 14;
+    private const double ROCK_SIZE_MAX_CELLS = 32;
+
+    private readonly RectGrid _taken = new();
+
+    /// <summary>Клетки → координаты карты.</summary>
+    private double C(double cells) => settings.Cells(cells);
+
+    /// <summary>
+    /// Случайный размер в клетках → координаты карты.
+    ///
+    /// Считается через долю эталонной карты: для 1000×1000 числа выходят те же,
+    /// что и в прежней версии генератора (бит в бит), поэтому старые сиды дают
+    /// ровно тот же мир. Иначе другой порядок округления сдвигал бы всю геометрию
+    /// и сейвы из «сидов для тестов» перестали бы быть воспроизводимыми.
+    /// </summary>
+    private double RandCells(double minCells, double maxCells)
+        => RND.Double(minCells / WorldSettings.NOMINAL_SIZE, maxCells / WorldSettings.NOMINAL_SIZE) / settings.Scale;
 
     public IReadOnlyList<LandscapeItem> Generate(int obstaclesCount)
     {
@@ -72,15 +120,20 @@ internal sealed class LandscapeGenerator
     {
         for (int attempt = 0; attempt < 40; ++attempt)
         {
-            var rx = RND.Double(0.09, 0.15);
+            var rx = RandCells(LAKE_RADIUS_MIN_CELLS, LAKE_RADIUS_MAX_CELLS);
             var ry = rx * RND.Double(0.72, 1.0);
-            var cx = RND.Double(MAP_MARGIN + rx, 1 - MAP_MARGIN - rx);
-            var cy = RND.Double(MAP_MARGIN + ry, 1 - MAP_MARGIN - ry);
+            var margin = C(MAP_MARGIN_CELLS);
+
+            if (margin * 2 + rx * 2 >= 1 || margin * 2 + ry * 2 >= 1)
+                break;   // карта настолько мала, что озеро такого размера не влезает
+
+            var cx = RND.Double(margin + rx, 1 - margin - rx);
+            var cy = RND.Double(margin + ry, 1 - margin - ry);
 
             var parts = BuildLakeParts(cx, cy, rx, ry);
             var bounds = Rect.Union(parts);
 
-            if (!IsInsideMap(bounds) || Overlaps(bounds))
+            if (!IsInsideMap(bounds) || _taken.Overlaps(bounds))
                 continue;
 
             _taken.Add(bounds);
@@ -88,7 +141,8 @@ internal sealed class LandscapeGenerator
         }
 
         // карта занята настолько, что озера не нашлось — отдаём маленькое в центр
-        var fallback = BuildLakeParts(0.5, 0.5, 0.09, 0.08);
+        var fallbackRadius = Math.Min(C(LAKE_FALLBACK_RADIUS_CELLS), 0.3);
+        var fallback = BuildLakeParts(0.5, 0.5, fallbackRadius, fallbackRadius * 0.9);
         _taken.Add(Rect.Union(fallback));
         return new LandscapeItem(ObstacleKind.Lake, fallback, new Point(0.5, 0.5));
     }
@@ -124,24 +178,36 @@ internal sealed class LandscapeGenerator
             var start = RandomBorderPoint();
             var distance = (lake.FlowTarget - start).Length;
 
-            if (distance < 0.35)
+            if (distance < C(RIVER_MIN_DISTANCE_CELLS))
                 continue;
 
-            var parts = BuildRiverChain(start, lake, RND.Double(0.03, 0.075), RND.Double(0.8, 1.8), RND.Double(0.014, 0.024));
+            var parts = BuildRiverChain(
+                start, lake,
+                RandCells(RIVER_AMPLITUDE_MIN_CELLS, RIVER_AMPLITUDE_MAX_CELLS),
+                RND.Double(0.8, 1.8),
+                RandCells(RIVER_WIDTH_MIN_CELLS, RIVER_WIDTH_MAX_CELLS));
 
             if (!ReachesWater(lake, parts[^1]))
                 continue;
 
             var item = new LandscapeItem(ObstacleKind.River, [.. parts], lake.FlowTarget);
-            _taken.Add(item.Bounds);
+
+            // в сетку занятости кладём именно сегменты русла, а не общий габарит: на большой
+            // карте габарит реки — это полкарты, и деревья/камни просто не находили бы места
+            foreach (var part in item.Parts)
+                _taken.Add(part);
+
             return item;
         }
 
         // не нашлось извилистого варианта — протока по прямой от ближайшего края
         var fallbackStart = ClosestBorderPoint(lake.FlowTarget);
-        var fallback = BuildRiverChain(fallbackStart, lake, 0.02, 1.0, 0.018);
+        var fallback = BuildRiverChain(fallbackStart, lake, C(RIVER_FALLBACK_AMPLITUDE_CELLS), 1.0, C(RIVER_FALLBACK_WIDTH_CELLS));
         var fallbackItem = new LandscapeItem(ObstacleKind.River, [.. fallback], lake.FlowTarget);
-        _taken.Add(fallbackItem.Bounds);
+
+        foreach (var part in fallbackItem.Parts)
+            _taken.Add(part);
+
         return fallbackItem;
     }
 
@@ -154,7 +220,10 @@ internal sealed class LandscapeGenerator
         var direction = delta.Normalize();
         var normal = new Point(-direction.Y, direction.X);
 
-        var steps = Math.Clamp((int)Math.Ceiling(distance / (width * 0.7)), 8, 48);
+        // сегменты идут вплотную: шаг — около ширины русла. Верхняя граница щедрая, потому что
+        // русло теперь измеряется в клетках: на карте 15000×15000 это сотни сегментов,
+        // и на старом пределе 48 река превращалась бы в пунктир
+        var steps = Math.Clamp((int)Math.Ceiling(distance / (width * 0.7)), 8, 2048);
         var stepLength = distance / steps;
 
         var parts = new List<Rect>();
@@ -176,7 +245,10 @@ internal sealed class LandscapeGenerator
         }
 
         // извивы могли увести русло мимо воды — достраиваем короткий участок к центру озера
-        for (int guard = 0; guard < 80 && !ReachesWater(lake, parts[^1]); ++guard)
+        // (шагов много: на большой карте от края до озера далеко)
+        var guardSteps = Math.Clamp((int)Math.Ceiling(distance / Math.Max(stepLength, width * 0.6)) + 10, 80, 4096);
+
+        for (int guard = 0; guard < guardSteps && !ReachesWater(lake, parts[^1]); ++guard)
         {
             var from = parts[^1].Pos;
             var toCenter = (target - from).Normalize();
@@ -201,14 +273,17 @@ internal sealed class LandscapeGenerator
     }
 
     /// <summary>Ближайшая к точке точка края карты.</summary>
-    private static Point ClosestBorderPoint(Point point)
+    private Point ClosestBorderPoint(Point point)
     {
+        var inset = C(BORDER_INSET_CELLS);
+        var far = 1 - inset;
+
         var candidates = new[]
         {
-            new Point(0.001, point.Y),
-            new Point(0.999, point.Y),
-            new Point(point.X, 0.001),
-            new Point(point.X, 0.999),
+            new Point(inset, point.Y),
+            new Point(far, point.Y),
+            new Point(point.X, inset),
+            new Point(point.X, far),
         };
 
         var best = candidates[0];
@@ -235,13 +310,16 @@ internal sealed class LandscapeGenerator
         if (treesCount <= 0)
             return items;
 
-        var clusters = Math.Clamp(treesCount / 11, 1, 14);
+        // число кластеров растёт вместе с числом деревьев: плотность леса на любой карте одна.
+        // Потолка больше нет (раньше было 1…14 кластеров): на большой карте из-за него
+        // тысячи деревьев пытались влезть в 14 пятен и почти все не находили места
+        var clusters = Math.Max(1, treesCount / TREES_PER_CLUSTER);
         var perCluster = treesCount / clusters;
 
         for (int cluster = 0; cluster < clusters; ++cluster)
         {
             // плотный «лес»: радиус кластера — всего несколько диаметров дерева
-            var radius = RND.Double(0.032, 0.065);
+            var radius = RandCells(FOREST_CLUSTER_RADIUS_MIN_CELLS, FOREST_CLUSTER_RADIUS_MAX_CELLS);
             var center = RandomFreeCenter(radius);
 
             if (center.IsInvalid())
@@ -269,10 +347,10 @@ internal sealed class LandscapeGenerator
             var distance = radius * Math.Sqrt(RND.Double());
             var pos = center + new Point(Math.Cos(angle) * distance, Math.Sin(angle) * distance);
 
-            var size = RND.Double(0.011, 0.019);
+            var size = RandCells(TREE_SIZE_MIN_CELLS, TREE_SIZE_MAX_CELLS);
             var rect = new Rect(pos, new Size(size, size));
 
-            if (!IsInsideMap(rect) || Overlaps(rect))
+            if (!IsInsideMap(rect) || _taken.Overlaps(rect))
                 continue;
 
             _taken.Add(rect);
@@ -290,7 +368,7 @@ internal sealed class LandscapeGenerator
         {
             for (int attempt = 0; attempt < 40; ++attempt)
             {
-                var size = RND.Double(0.014, 0.032);
+                var size = RandCells(ROCK_SIZE_MIN_CELLS, ROCK_SIZE_MAX_CELLS);
                 var pos = new Point(RND.Double(size, 1 - size), RND.Double(size, 1 - size));
                 var rect = new Rect(pos, new Size(size, size));
 
@@ -302,7 +380,7 @@ internal sealed class LandscapeGenerator
                 var bounds = Rect.Union(parts);
 
                 // проверяем и запоминаем именно габарит: карта сверяет габариты
-                if (Overlaps(bounds) || !IsInsideMap(bounds))
+                if (_taken.Overlaps(bounds) || !IsInsideMap(bounds))
                     continue;
 
                 _taken.Add(bounds);
@@ -330,33 +408,24 @@ internal sealed class LandscapeGenerator
 
     private Point RandomFreeCenter(double radius)
     {
+        var margin = C(MAP_MARGIN_CELLS);
+
         for (int attempt = 0; attempt < 30; ++attempt)
         {
-            if (radius * 2 + MAP_MARGIN * 2 >= 1)
+            if (radius * 2 + margin * 2 >= 1)
                 return Point.INVALID;
 
             var pos = new Point(
-                RND.Double(MAP_MARGIN + radius, 1 - MAP_MARGIN - radius),
-                RND.Double(MAP_MARGIN + radius, 1 - MAP_MARGIN - radius));
+                RND.Double(margin + radius, 1 - margin - radius),
+                RND.Double(margin + radius, 1 - margin - radius));
 
             var area = new Rect(pos, new Size(radius * 2, radius * 2));
 
-            if (!Overlaps(area))
+            if (!_taken.Overlaps(area))
                 return pos;
         }
 
         return Point.INVALID;
-    }
-
-    private bool Overlaps(Rect rect)
-    {
-        foreach (var taken in _taken)
-        {
-            if (taken.Intersects(rect))
-                return true;
-        }
-
-        return false;
     }
 
     /// <summary>Прижать плиту к карте: русло реки начинается ровно на краю.</summary>
@@ -369,9 +438,13 @@ internal sealed class LandscapeGenerator
             Math.Min(1, rect.Bottom));
     }
 
-    private static bool IsInsideMap(Rect rect, bool allowEdge = false)
+    private bool IsInsideMap(Rect rect, bool allowEdge = false)
     {
-        var margin = allowEdge ? -1e-6 : MAP_MARGIN;
+        var margin = allowEdge ? -1e-6 : C(MAP_MARGIN_CELLS);
+
+        // на большой карте отступ в 20 клеток — это доли процента, и требование «не у края»
+        // перестаёт что-либо значить; на маленькой он остаётся прежним
+        margin = Math.Min(margin, 0.02);
 
         return rect.Left >= margin
             && rect.Top >= margin
@@ -388,5 +461,63 @@ internal sealed class LandscapeGenerator
         var bottom = rect.Bottom + RND.Double(-jy, jy);
 
         return new Rect(left, top, right, bottom);
+    }
+
+    /// <summary>
+    /// Сетка занятых прямоугольников: наложение проверяется только по тем ячейкам,
+    /// которые накрывает фигура. Без этого на карте 15000×15000 (десятки тысяч деревьев)
+    /// генерация была бы квадратичной и длилась бы минуты.
+    /// </summary>
+    private sealed class RectGrid
+    {
+        private const int RESOLUTION = 128;
+
+        private readonly List<Rect>[] _cells = new List<Rect>[RESOLUTION * RESOLUTION];
+
+        public void Add(Rect rect)
+        {
+            Bounds(rect, out var x0, out var y0, out var x1, out var y1);
+
+            for (int y = y0; y <= y1; ++y)
+            {
+                for (int x = x0; x <= x1; ++x)
+                {
+                    var index = y * RESOLUTION + x;
+                    (_cells[index] ??= []).Add(rect);
+                }
+            }
+        }
+
+        public bool Overlaps(Rect rect)
+        {
+            Bounds(rect, out var x0, out var y0, out var x1, out var y1);
+
+            for (int y = y0; y <= y1; ++y)
+            {
+                for (int x = x0; x <= x1; ++x)
+                {
+                    var cell = _cells[y * RESOLUTION + x];
+
+                    if (cell is null)
+                        continue;
+
+                    foreach (var taken in cell)
+                    {
+                        if (taken.Intersects(rect))
+                            return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        private static void Bounds(Rect rect, out int x0, out int y0, out int x1, out int y1)
+        {
+            x0 = Math.Clamp((int)Math.Floor(rect.Left * RESOLUTION), 0, RESOLUTION - 1);
+            y0 = Math.Clamp((int)Math.Floor(rect.Top * RESOLUTION), 0, RESOLUTION - 1);
+            x1 = Math.Clamp((int)Math.Floor(rect.Right * RESOLUTION), 0, RESOLUTION - 1);
+            y1 = Math.Clamp((int)Math.Floor(rect.Bottom * RESOLUTION), 0, RESOLUTION - 1);
+        }
     }
 }

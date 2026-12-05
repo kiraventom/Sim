@@ -55,7 +55,10 @@ internal sealed class TerrainGrid(Map map, WorldSettings settings) : ICostField
     /// </summary>
     private void ClearancePass()
     {
-        const int radius = 2;
+        // зазор задан в клетках мира, а расширяем мы клетки сетки: на 15000×15000 две
+        // клетки сетки — это 94 клетки мира, и житель (5 клеток) не смог бы подойти
+        // ни к одному камню — весь мир превратился бы в одну непроходимую стену
+        var radius = Math.Max(1, (int)Math.Round(settings.Cells(TerrainRules.ClearanceCells) / CellSize));
 
         var blocked = new List<int>();
 

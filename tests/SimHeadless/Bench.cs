@@ -13,6 +13,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using Point = Sim.Geometry.Point;
+using SkiaSharp;
 
 namespace SimHeadless;
 
@@ -23,11 +24,11 @@ namespace SimHeadless;
 /// </summary>
 internal static class Bench
 {
-    public static int Run(bool big)
+    public static int Run(bool big, int size = 1000, int obstacles = 160)
     {
         var settings = big
-            ? new WorldSettings(HumansCount: 30, ObstaclesCount: 160, MapWidth: 1000, MapHeight: 1000)
-            : new WorldSettings(HumansCount: 12, ObstaclesCount: 160, MapWidth: 1000, MapHeight: 1000);
+            ? new WorldSettings(HumansCount: 30, ObstaclesCount: obstacles, MapWidth: size, MapHeight: size)
+            : new WorldSettings(HumansCount: 12, ObstaclesCount: obstacles, MapWidth: size, MapHeight: size);
 
         var host = Sim.Host.HostBuilder.Create().UseSettings(settings).Build();
         host.Start();
@@ -41,7 +42,8 @@ internal static class Bench
         var profiler = host.Services.GetRequiredService<PathProfiler>();
 
         var snapshot = new EntitySnapshot();
-        var deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow.AddSeconds(120);
+        var spawnWatch = Stopwatch.StartNew();
 
         do
         {
@@ -49,6 +51,11 @@ internal static class Bench
             worldHost.UpdateSnapshot(snapshot);
         }
         while (snapshot.Humans.Count == 0 && DateTime.UtcNow < deadline);
+
+        spawnWatch.Stop();
+
+        Console.WriteLine($"расстановка и первый снапшот: {spawnWatch.Elapsed.TotalMilliseconds:0} мс "
+            + $"(бюджет препятствий {settings.ObstaclesBudget}, поставлено объектов в снапшоте {snapshot.Obstacles.Count})");
 
         worldHost.TogglePause();   // дальше тикаем руками, чтобы замеры не смешивались с фоном
 
@@ -107,11 +114,20 @@ internal static class Bench
         var snapshotTimes = Measure(() => entityBuilder.UpdateSnapshot(snapshot), 500);
         Print("  из них снапшот", snapshotTimes, AllocPerOp(() => entityBuilder.UpdateSnapshot(snapshot), 200));
 
+        // --- кадр: весь ландшафт в битмап, как в Renderer.Draw ------------------
+        // Тот же масштаб (пикселей на клетку) и те же кисти, только без Avalonia:
+        // на телефоне эта цифра и есть «цена отрисовки».
+        var drawTimes = MeasureDraw(snapshot, settings, 1080);
+        Print("  отрисовка ландшафта в кадр 1080 px", drawTimes, null);
+
         // --- маршруты --------------------------------------------------------
         // Тики выше наплодили заявок потоку поиска, а PathFinder держит общие буферы:
         // поиск в потоке одновременно с нашим портит кучу A* (вплоть до OutOfMemory)
         planner.WaitIdle(TimeSpan.FromSeconds(30));
-        var human = snapshot.Humans.First();
+
+        // размер жителя — в клетках, а не в долях карты: мир бывает от 500 до 15000
+        var humanSize = settings.CellsSize(Human.SIZE_CELLS);
+        var nominalStep = settings.Cells(2.5);   // шаг жителя в клетках, а не в долях карты
         var random = new Random(12345);
 
         var shortPaths = new List<double>();
@@ -127,7 +143,7 @@ internal static class Bench
             profiler.BeginUnlimitedTick();
 
             var sw = Stopwatch.StartNew();
-            profiler.Plan(from, to, 0.0025);
+            profiler.Plan(from, to, nominalStep);
             sw.Stop();
 
             list.Add(sw.Elapsed.TotalMilliseconds);
@@ -145,8 +161,8 @@ internal static class Bench
         Console.WriteLine($"  триста таких строк в секунду — это {logTimes.Average() * 300:0} мс процессорного времени в секунду");
 
         // --- цели «погулять» -------------------------------------------------
-        var wander = Measure(() => map.RandomFreeRectForPath(new Size(0.005, 0.005)), 300);
-        Print("поиск цели прогулки", wander, AllocPerOp(() => map.RandomFreeRectForPath(new Size(0.005, 0.005)), 200));
+        var wander = Measure(() => map.RandomFreeRectForPath(humanSize), 300);
+        Print("поиск цели прогулки", wander, AllocPerOp(() => map.RandomFreeRectForPath(humanSize), 200));
 
         // --- поиск по профилям по отдельности --------------------------------
         var clean = new List<double>();
@@ -158,12 +174,12 @@ internal static class Bench
             var to = new Point(random.NextDouble(), random.NextDouble());
 
             var sw = Stopwatch.StartNew();
-            finder.TryFind(from, to, terrain, PathOptions.Green, 0.0025, out _, out _);
+            finder.TryFind(from, to, terrain, PathOptions.Green, nominalStep, out _, out _);
             sw.Stop();
             clean.Add(sw.Elapsed.TotalMilliseconds);
 
             sw.Restart();
-            finder.TryFind(from, to, terrain, PathOptions.Penalized, 0.0025, out _, out _);
+            finder.TryFind(from, to, terrain, PathOptions.Penalized, nominalStep, out _, out _);
             sw.Stop();
             costed.Add(sw.Elapsed.TotalMilliseconds);
         }
@@ -193,17 +209,58 @@ internal static class Bench
     }
 
     /// <summary>
+    /// Нарисовать снапшот в битмап заданной стороны — как <c>Renderer.Draw</c>, только
+    /// без Avalonia. Возвращает длительность кадра в миллисекундах.
+    /// </summary>
+    private static List<double> MeasureDraw(EntitySnapshot snapshot, WorldSettings settings, int pixels)
+    {
+        var times = new List<double>();
+
+        using var bitmap = new SKBitmap(new SKImageInfo(pixels, pixels, SKColorType.Bgra8888));
+        using var surface = SKSurface.Create(bitmap.Info, bitmap.GetPixels(), bitmap.RowBytes);
+
+        var canvas = surface.Canvas;
+        var scaleX = pixels / (double)Math.Max(1, settings.MapWidth);
+        var scaleY = pixels / (double)Math.Max(1, settings.MapHeight);
+
+        for (int frame = 0; frame < 20; ++frame)
+        {
+            var watch = Stopwatch.StartNew();
+
+            canvas.Clear(SKColors.Black);
+
+            foreach (var obstacle in snapshot.Obstacles)
+            {
+                var rect = new SKRect(
+                    (float)(obstacle.Rect.Left * scaleX),
+                    (float)(obstacle.Rect.Top * scaleY),
+                    (float)(obstacle.Rect.Right * scaleX),
+                    (float)(obstacle.Rect.Bottom * scaleY));
+
+                canvas.DrawRect(rect, Sim.View.Brushes.ObstaclePaint(obstacle.Kind, false));
+            }
+
+            canvas.Flush();
+
+            watch.Stop();
+            times.Add(watch.Elapsed.TotalMilliseconds);
+        }
+
+        return times;
+    }
+
+    /// <summary>
     /// Живой прогон: мир тикает своим обычным циклом (PeriodicTimer 60 Гц), и мы считаем,
     /// сколько тиков он реально отдал за секунду.
     ///
     /// Это главный показатель «плывёт скорость или нет»: шаг жителя фиксирован за тик,
     /// поэтому фактическая частота тиков = фактическая скорость жителей.
     /// </summary>
-    public static int RunLive(bool big)
+    public static int RunLive(bool big, int size = 1000, int obstacles = 160)
     {
         var settings = big
-            ? new WorldSettings(HumansCount: 30, ObstaclesCount: 160, MapWidth: 1000, MapHeight: 1000)
-            : new WorldSettings(HumansCount: 20, ObstaclesCount: 160, MapWidth: 1000, MapHeight: 1000);
+            ? new WorldSettings(HumansCount: 30, ObstaclesCount: obstacles, MapWidth: size, MapHeight: size)
+            : new WorldSettings(HumansCount: 20, ObstaclesCount: obstacles, MapWidth: size, MapHeight: size);
 
         var host = Sim.Host.HostBuilder.Create().UseSettings(settings).Build();
         var world = host.Services.GetRequiredService<World>();
@@ -216,6 +273,7 @@ internal static class Bench
 
         // даём миру развернуться (расстановка, прогрев) и только потом начинаем считать
         Thread.Sleep(1500);
+
         Interlocked.Exchange(ref ticks, 0);
 
         const int seconds = 10;

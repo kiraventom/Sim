@@ -129,8 +129,6 @@ internal class Plan
     {
         World = world;
         Map = map;
-
-        RefillTasks();
     }
 
     /// <summary>Текущая задача плана — то, что житель делает сейчас.</summary>
@@ -142,36 +140,48 @@ internal class Plan
     private const string NoTasks = "плана нет";
 
     /// <summary>Выбрасывает текущую (недостижимую) задачу из плана.</summary>
-    public void DropTask()
+    public void DropTask(Human human)
     {
         if (_tasks.Count > 0)
             _tasks.Dequeue();
 
-        if (_tasks.Count == 0)
-            RefillTasks();
+        EnsureTasks(human);
     }
 
     public HumanTask GetTask(Human human)
     {
+        EnsureTasks(human);
+
         // выполняемые задачи выкидываем пачкой: пока житель стоял дома, могли кончиться
         // сразу две (отдых и прогулка), и одной проверки на вызов не хватало
-        while (_tasks.Count > 0 && _tasks.Peek().IsDone(human))
+        while (_tasks.Peek().IsDone(human))
         {
             _tasks.Dequeue();
-
-            if (_tasks.Count == 0)
-                RefillTasks();
+            EnsureTasks(human);
         }
 
         return _tasks.Peek();
     }
 
-    private void RefillTasks()
+    private void EnsureTasks(Human human)
     {
-        /* for (int i = 0; i < 3; ++i) */
-            _tasks.Enqueue(new WanderTask(World, Map));
-            _tasks.Enqueue(new EnterHouseTask(World, Map));
-            _tasks.Enqueue(new RestHomeTask(World, Map));
+        if (_tasks.Count == 0)
+            RefillTasks(human);
+    }
+
+    /// <summary>
+    /// Цикл «погулять — домой — отдохнуть». Бездомному (в «обычном» мире домов нет)
+    /// достаются только прогулки: иначе план вёл бы его в несуществующий дом.
+    /// </summary>
+    private void RefillTasks(Human human)
+    {
+        _tasks.Enqueue(new WanderTask(World, Map));
+
+        if (human.Homeless)
+            return;
+
+        _tasks.Enqueue(new EnterHouseTask(World, Map));
+        _tasks.Enqueue(new RestHomeTask(World, Map));
     }
 }
 
@@ -198,15 +208,24 @@ internal class Human : Movable
     /// <summary>Что будет делать следующим шагом.</summary>
     public string NextTaskTitle => Plan.NextTitle;
 
-    public Human(Plan plan, PathProfiler pathProfiler, PathPlanner pathPlanner, TerrainGrid terrain, int id, string name)
-        : base(pathProfiler, pathPlanner, terrain, id, new Size(0.005, 0.005))
+    /// <summary>Размер жителя в клетках: на любой карте он один и тот же.</summary>
+    public const double SIZE_CELLS = 5;
+
+    /// <summary>
+    /// Скорость в клетках за тик (1.5–3 клетки). Именно в клетках: мир 500×500 — это тот же
+    /// мир, но вчетверо меньше по площади, поэтому всё на нём крупнее, и житель проходит
+    /// относительно карты вдвое больше за тот же тик.
+    /// </summary>
+    private const double SPEED_MIN_CELLS = 1.5;
+    private const double SPEED_MAX_CELLS = 3;
+
+    public Human(Plan plan, PathProfiler pathProfiler, PathPlanner pathPlanner, TerrainGrid terrain, int id, string name, WorldSettings settings)
+        : base(pathProfiler, pathPlanner, terrain, id, settings.CellsSize(SIZE_CELLS))
     {
         Plan = plan;
         Name = name;
 
-        const double SpeedModMin = 0.0015;
-        const double SpeedModMax = 0.003;
-        Speed = RND.Double(SpeedModMin, SpeedModMax);
+        Speed = RND.Double(settings.Cells(SPEED_MIN_CELLS), settings.Cells(SPEED_MAX_CELLS));
     }
 
     public bool AssignHouse(House house, bool force = false)
@@ -270,5 +289,5 @@ internal class Human : Movable
         return task.GetTargetPoint(this);
     }
 
-    protected override void OnPathBuildFailed() => Plan.DropTask();
+    protected override void OnPathBuildFailed() => Plan.DropTask(this);
 }

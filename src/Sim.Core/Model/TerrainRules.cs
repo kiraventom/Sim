@@ -15,12 +15,23 @@ internal static class TerrainRules
     /// <summary>Ширина проходимой прибрежной полосы как доля размера самого озера.</summary>
     public const double LakeShoreBandRatio = 0.05;
 
-    /// <summary>Ограничители полосы берега в долях карты: уже не имеет смысла, шире — уже не берег.</summary>
-    public const double LakeShoreBandMin = 0.004;
-    public const double LakeShoreBandMax = 0.02;
+    /// <summary>
+    /// Ограничители полосы берега **в клетках**: уже 4 клеток — это не берег, а нитка,
+    /// шире 20 — уже не мелководье. В клетках, а не долях карты, потому что карта теперь
+    /// бывает от 500 до 15000 клеток: «0.4% карты» на 15000 — это 60 клеток, то есть втрое
+    /// шире самого дома.
+    /// </summary>
+    public const double LakeShoreBandMinCells = 4;
+    public const double LakeShoreBandMaxCells = 20;
 
-    /// <summary>Снос течением за тик, в долях карты (сравнимо с шагом жителя 0.0015–0.003).</summary>
-    public const double RiverDriftPerTick = 0.0015;
+    /// <summary>Снос течением за тик, в клетках (сравнимо с шагом жителя 1.5–3 клетки).</summary>
+    public const double RiverDriftCellsPerTick = 1.5;
+
+    /// <summary>
+    /// Зазор вокруг непроходимого, который поиск старается не задевать. В клетках:
+    /// житель шириной 5 клеток — это половина радиуса 3, плюс запас.
+    /// </summary>
+    public const double ClearanceCells = 6;
 
     /// <summary>
     /// Минимальная эффективная скорость при планировании со сносом: против течения
