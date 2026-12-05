@@ -55,6 +55,9 @@ internal sealed class TerrainGrid(Map map, WorldSettings settings) : ICostField
         SmoothLakes();
         MarkBlockers();
         ClearancePass();
+
+        // стволы — после зазора: их собственное расширение ограничено кроной
+        MarkTreeTrunks();
         CollectWater();
     }
 
@@ -272,12 +275,8 @@ internal sealed class TerrainGrid(Map map, WorldSettings settings) : ICostField
 
             switch (obstacle.Kind)
             {
-                case ObstacleKind.Forest:
-                    foreach (var part in obstacle.Parts)
-                        MarkRect(part, (byte)Math.Round(TerrainRules.ForestSpeedFactor * 100));
-
-                    break;
-
+                // крона (ObstacleKind.Forest) не отмечается вовсе: под ней обычная земля,
+                // и сетка должна остаться FREE — крона проходима насквозь
                 case ObstacleKind.River when obstacle is RiverObstacle river:
                     _rivers.Add(river);
                     foreach (var part in obstacle.Parts)
@@ -394,6 +393,12 @@ internal sealed class TerrainGrid(Map map, WorldSettings settings) : ICostField
             if (obj is null || !obj.BlocksPath)
                 continue;
 
+            // стволы деревьев размечаются отдельно (MarkTreeTrunks): их непроходимость
+            // нельзя раздувать общим зазором — на крупной сетке один ствол стал бы
+            // стеной шире самого дерева
+            if (obj is Obstacle { Kind: ObstacleKind.Trunk })
+                continue;
+
             if (obj is Obstacle obstacle)
             {
                 foreach (var part in obstacle.Parts)
@@ -404,6 +409,45 @@ internal sealed class TerrainGrid(Map map, WorldSettings settings) : ICostField
 
             if (obj is Building)
                 MarkRect(map[id], BLOCKED);
+        }
+    }
+
+    /// <summary>
+    /// Разметить стволы деревьев: клетка ствола непроходима, и к ней добавляется
+    /// тот же зазор, что и у остальных непроходимых (<see cref="TerrainRules.ClearanceCells"/>),
+    /// но не дальше кроны этого же дерева.
+    ///
+    /// Почему с ограничением: сетка мелкая только на маленьких картах. На 15000 (1.5 км)
+    /// клетка сетки — 4.7 м, и зазор в одну клетку раздул бы ствол до 14 м — шире кроны
+    /// и шире промежутка между деревьями; роща стала бы непроходимой стеной, хотя по
+    /// замыслу сквозь кроны ходить можно.
+    /// </summary>
+    private void MarkTreeTrunks()
+    {
+        var clearance = settings.Cells(TerrainRules.ClearanceCells);
+
+        foreach (var id in map.Rects.Keys)
+        {
+            if (map.ResolveObject(id) is not TrunkObstacle trunk)
+                continue;
+
+            var rect = trunk.Trunk;
+            var crown = trunk.Crown;
+
+            // расширение вокруг ствола, подрезанное кроной
+            var left = Math.Max(rect.Left - clearance, crown.Left);
+            var top = Math.Max(rect.Top - clearance, crown.Top);
+            var right = Math.Min(rect.Right + clearance, crown.Right);
+            var bottom = Math.Min(rect.Bottom + clearance, crown.Bottom);
+
+            // крона меньше ствола с зазором (не бывает, но пусть) — хотя бы сам ствол
+            if (right <= left || bottom <= top)
+            {
+                MarkRect(rect, BLOCKED);
+                continue;
+            }
+
+            MarkRect(new Rect(left, top, right, bottom), BLOCKED);
         }
     }
 

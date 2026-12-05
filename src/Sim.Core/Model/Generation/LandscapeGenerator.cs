@@ -9,6 +9,10 @@ namespace Sim.Model.Generation;
 /// <summary>
 /// Готовый элемент ландшафта: что за препятствие, из каких прямоугольников оно состоит
 /// и (для реки) куда течёт вода.
+///
+/// У дерева один элемент — сама крона (<see cref="ObstacleKind.Forest"/>), а ствол едет
+/// рядом с ней в <see cref="Trunk"/>: на карте это два разных объекта (крона проходима,
+/// ствол нет), но растут они вместе и место занимают одно.
 /// </summary>
 internal readonly struct LandscapeItem(ObstacleKind kind, Rect[] parts, Point flowTarget)
 {
@@ -16,6 +20,9 @@ internal readonly struct LandscapeItem(ObstacleKind kind, Rect[] parts, Point fl
     public Rect[] Parts { get; } = parts;
     public Point FlowTarget { get; } = flowTarget;
     public Rect Bounds { get; } = Rect.Union(parts);
+
+    /// <summary>Ствол дерева (в центре кроны). У всего, кроме дерева, — нулевой прямоугольник.</summary>
+    public Rect Trunk { get; init; }
 }
 
 /// <summary>
@@ -23,7 +30,7 @@ internal readonly struct LandscapeItem(ObstacleKind kind, Rect[] parts, Point fl
 ///
 /// * озеро — одно на карту, крупное, собрано из клипающихся плит (форма не прямоугольная);
 /// * река — извилистая цепочка сегментов от края карты до озера, с переменной шириной;
-/// * лес — кластеры деревьев с кроной 6–10 м;
+/// * лес — кластеры деревьев с кроной 4–12 м и стволом 0.8–1.2 м (крона проходима, ствол — нет);
 /// * камни — валуны 0.5–1.5 м, разбросаны по карте.
 ///
 /// Все размеры заданы **в клетках** и переводятся в координаты карты через
@@ -163,6 +170,19 @@ internal sealed class LandscapeGenerator(WorldSettings settings)
     /// </summary>
     private static readonly double TREE_SIZE_MIN_CELLS = WorldSettings.Meters(4);
     private static readonly double TREE_SIZE_MAX_CELLS = WorldSettings.Meters(12);
+
+    /// <summary>
+    /// Ствол: 0.8–1.2 м в поперечнике — чуть шире жителя и заметен на карте (на 200 м это
+    /// 3–4 точки экрана), но полностью непроходим. Крона вокруг него проходима насквозь.
+    /// </summary>
+    private static readonly double TREE_TRUNK_MIN_CELLS = WorldSettings.Meters(0.8);
+    private static readonly double TREE_TRUNK_MAX_CELLS = WorldSettings.Meters(1.2);
+
+    /// <summary>
+    /// Во сколько раз ствол уже своей кроны. 4–12 м крона → ствол 0.8–1.2 м с учётом
+    /// ограничителей <see cref="TREE_TRUNK_MIN_CELLS"/> и <see cref="TREE_TRUNK_MAX_CELLS"/>.
+    /// </summary>
+    private const double TRUNK_SHARE_OF_CROWN = 0.12;
 
     /// <summary>
     /// Пятно леса: радиус 45–90 м (прежде было 14–22 м) — роща занимает заметную часть
@@ -940,7 +960,14 @@ internal sealed class LandscapeGenerator(WorldSettings settings)
             return null;
 
         _taken.Add(rect);
-        return new LandscapeItem(ObstacleKind.Forest, [rect], pos);
+
+        // ствол — в центре кроны: сквозь дерево не пройти, а под кроной вокруг ствола — можно.
+        // Размер — доля кроны, без броска RND: так диаметр растёт вместе с деревом, и порядок
+        // случайных чисел не сдвигается (иначе те же seeds давали бы другой мир с домами).
+        var trunkSize = Math.Clamp(size * TRUNK_SHARE_OF_CROWN, C(TREE_TRUNK_MIN_CELLS), C(TREE_TRUNK_MAX_CELLS));
+        var trunk = new Rect(pos, new Size(trunkSize, trunkSize));
+
+        return new LandscapeItem(ObstacleKind.Forest, [rect], pos) { Trunk = trunk };
     }
 
     /// <summary>Точка внутри формы пятна: лепесток выбирается по площади, точка — равномерно по кругу.</summary>
