@@ -436,6 +436,22 @@ internal class WorldHost(
                 _waterIds.Add(obstacle.Id);
 
             counts[item.Kind] = counts.GetValueOrDefault(item.Kind) + 1;
+
+            // дерево — это два объекта: крона (только что поставлена) и ствол в её центре.
+            // Ствол стоит внутри кроны, поэтому пересекаться ему можно только с ней.
+            if (item.Kind == ObstacleKind.Forest && item.Trunk.Width > 0 && item.Trunk.Height > 0)
+            {
+                var trunk = obstacleFactory.BuildTrunk(item.Trunk, item.Bounds);
+
+                if (map.TryPlaceShape(trunk.Id, item.Trunk, [item.Trunk], [obstacle.Id]))
+                {
+                    world.AddObject(trunk);
+                    parts++;
+                    counts[ObstacleKind.Trunk] = counts.GetValueOrDefault(ObstacleKind.Trunk) + 1;
+                }
+                else
+                    logger.LogDebug("Не удалось поставить ствол в крону {Crown}, дерево без ствола", item.Bounds);
+            }
         }
 
         _landscapeInfo = DescribeLandscape(counts, parts);
@@ -447,8 +463,8 @@ internal class WorldHost(
 
         text.Append(counts.Values.Sum()).Append(" объектов (").Append(parts).Append(" плит): ");
 
-        text.Append("лес ").Append(counts.GetValueOrDefault(ObstacleKind.Forest));
-        text.Append(", камни ").Append(counts.GetValueOrDefault(ObstacleKind.Rock));
+        text.Append("деревьев ").Append(counts.GetValueOrDefault(ObstacleKind.Forest));
+        text.Append(", камней ").Append(counts.GetValueOrDefault(ObstacleKind.Rock));
         text.Append(", озёр ").Append(counts.GetValueOrDefault(ObstacleKind.Lake));
         text.Append(", рек ").Append(counts.GetValueOrDefault(ObstacleKind.River));
 

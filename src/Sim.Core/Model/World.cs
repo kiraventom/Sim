@@ -102,25 +102,23 @@ internal class World
     public Point NearestWaterPoint(Point from) => Terrain.NearestWaterPoint(from);
 
     /// <summary>
-    /// Ближайшее дерево — под ним спит житель без дома. Дерево — это пятно леса
-    /// (крупное, 45–90 м), поэтому берётся ближайшая точка любой его плиты, где можно
-    /// встать: внутрь кроны житель встаёт «под дерево», а не в камень рядом.
+    /// Ближайшее место под деревом — там спит и отдыхает житель без дома. Дерево — это
+    /// крона (крупная, 4–12 м) плюс ствол в её центре: ствол непроходим, крона нет,
+    /// поэтому берётся ближайшая проходимая точка кроны, а не её центр — центр и есть ствол.
     /// </summary>
-    public Point NearestTreePoint(Point from)
+    public Point NearestCrownPoint(Point from)
     {
         var best = Point.INVALID;
         var bestDistance = double.MaxValue;
 
         foreach (var id in Map.Rects.Keys)
         {
-            if (Map.ResolveObject(id) is not Obstacle { Kind: ObstacleKind.Forest } forest)
+            if (Map.ResolveObject(id) is not Obstacle { Kind: ObstacleKind.Forest } crown)
                 continue;
 
-            foreach (var part in forest.Parts)
+            foreach (var part in crown.Parts)
             {
-                var point = ClosestPoint(part, from);
-
-                if (!Terrain.IsPassable(point))
+                if (ClosestPassablePoint(part, from) is not Point point)
                     continue;
 
                 var distance = (point - from).Length;
@@ -136,7 +134,52 @@ internal class World
         return best;
     }
 
-    /// <summary>Ближайшая точка прямоугольника (внутри него): под деревом стоять можно.</summary>
+    /// <summary>
+    /// Ближайшая проходимая точка внутри прямоугольника. Ближайшая к жителю точка может
+    /// прийтись на ствол — тогда берётся ближайшая из остальных (центр, середины половин).
+    /// </summary>
+    private Point? ClosestPassablePoint(Rect rect, Point from)
+    {
+        Point? best = null;
+        var bestDistance = double.MaxValue;
+
+        foreach (var point in InteriorPoints(rect, from))
+        {
+            if (!Terrain.IsPassable(point))
+                continue;
+
+            var distance = (point - from).Length;
+
+            if (distance >= bestDistance)
+                continue;
+
+            bestDistance = distance;
+            best = point;
+        }
+
+        return best;
+    }
+
+    /// <summary>
+    /// Точки-кандидаты внутри кроны: ближайшая к жителю, центр и середины половин.
+    /// На маленькой кроне центр бывает занят стволом, а середины половин — уже нет.
+    /// </summary>
+    private static IEnumerable<Point> InteriorPoints(Rect rect, Point from)
+    {
+        yield return ClosestPoint(rect, from);
+        yield return rect.Center;
+
+        var dx = rect.Width / 4;
+        var dy = rect.Height / 4;
+
+        for (int sy = -1; sy <= 1; sy += 2)
+        {
+            for (int sx = -1; sx <= 1; sx += 2)
+                yield return new Point(rect.Center.X + sx * dx, rect.Center.Y + sy * dy);
+        }
+    }
+
+    /// <summary>Ближайшая точка прямоугольника (внутри него): под кроной стоять можно.</summary>
     private static Point ClosestPoint(Rect rect, Point from)
     {
         // отступ в одну тысячную карты: ровно на границе плиты местность ещё считается

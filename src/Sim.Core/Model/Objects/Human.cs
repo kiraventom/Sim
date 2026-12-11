@@ -77,16 +77,21 @@ internal class WanderTask(World world, Map map) : HumanTask(world, map)
 
 /// <summary>
 /// Дневной отдых: житель останавливается на 30 минут. Если свой дом близко
-/// (<see cref="HumanTask.HOME_RANGE_METERS"/>), он идёт домой и отдыхает внутри;
-/// если нет — стоит там, где был, «в случайном месте».
+/// (<see cref="HumanTask.HOME_RANGE_METERS"/>), он идёт домой и отдыхает внутри; если дома
+/// нет — идёт под ближайшую крону, как и на ночной сон; если дом есть, но далеко —
+/// останавливается там, где был.
 /// </summary>
 internal class RestTask(World world, Map map) : HumanTask(world, map)
 {
     private int _rested;
     private bool _atHome;
+    private bool _underCrown;
     private bool _resting;
+    private bool _crownSearched;
+    private Point? _crown;
 
-    public override string Title => _atHome ? "отдыхает дома" : "отдыхает";
+    public override string Title =>
+        _atHome ? "отдыхает дома" : _underCrown ? "отдыхает под деревом" : _resting ? "отдыхает" : "идёт отдыхать";
 
     public override HumanActivity Activity => _resting ? HumanActivity.Resting : HumanActivity.Walking;
 
@@ -96,8 +101,31 @@ internal class RestTask(World world, Map map) : HumanTask(world, map)
     {
         var pos = Map[human.Id].Pos;
         _atHome = HomeIsNear(human);
+        _underCrown = false;
 
-        // дом далеко (или его нет) — отдыхаем на месте: это и есть «остановиться в случайном месте»
+        // без дома отдыхаем под кроной — там же, где и спим: своего угла нет, а под деревом
+        // не льёт и не печёт. Крона проходима насквозь, непроходим только ствол.
+        if (human.Homeless)
+        {
+            if (!_crownSearched)
+            {
+                _crownSearched = true;
+                _crown = World.NearestCrownPoint(pos);
+            }
+
+            // леса на карте нет — отдыхаем где стоим, иначе житель ушёл бы в никуда
+            if (_crown is not Point crown || crown.IsInvalid())
+            {
+                _resting = true;
+                return pos;
+            }
+
+            _resting = CMP.Equals(pos, crown);
+            _underCrown = _resting;
+            return crown;
+        }
+
+        // дом далеко — отдыхаем на месте: это и есть «остановиться в случайном месте»
         if (!_atHome)
         {
             _resting = true;
@@ -123,7 +151,7 @@ internal class RestTask(World world, Map map) : HumanTask(world, map)
 
     public override bool IsDone(Human human)
     {
-        // пока идёт к дому — не отдыхает
+        // пока идёт к дому или под дерево — не отдыхает
         if (!_resting)
             return false;
 
@@ -141,7 +169,8 @@ internal class RestTask(World world, Map map) : HumanTask(world, map)
 
 /// <summary>
 /// Ночной сон: 8 часов. Есть дом — житель идёт домой и спит внутри (на карте его не видно);
-/// нет дома — идёт под ближайшее дерево и спит там.
+/// нет дома — идёт под ближайшую крону (непроходимый ствол его не смущает — крона проходима)
+/// и спит там.
 ///
 /// Считаются только те тики, когда он уже лёг: пока идёт, он не спит. Поэтому прерывание
 /// (например, жажда) не «съедает» сон — после водопоя он продолжается с того же места,
@@ -170,11 +199,11 @@ internal class SleepTask(World world, Map map) : HumanTask(world, map)
             if (!_bedSearched)
             {
                 _bedSearched = true;
-                _bed = World.NearestTreePoint(pos);
+                _bed = World.NearestCrownPoint(pos);
             }
 
             // леса на карте нет — спим где стоим, иначе житель ушёл бы в никуда
-            if (_bed is not Point bed)
+            if (_bed is not Point bed || bed.IsInvalid())
             {
                 _asleep = true;
                 return pos;
@@ -258,6 +287,7 @@ internal class DrinkTask(World world, Map map) : HumanTask(world, map)
         }
 
         _atWater = CMP.Equals(pos, water);
+
         return water;
     }
 
