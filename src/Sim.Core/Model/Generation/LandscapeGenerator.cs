@@ -71,11 +71,26 @@ internal sealed class LandscapeGenerator(WorldSettings settings)
     private static readonly double LAKE_FALLBACK_RADIUS_CELLS = WorldSettings.Meters(60);
 
     /// <summary>
-    /// Больше этой доли карты озеро не занимает: край карты режет воду (на маленькой карте
-    /// оно уходит за границу), но суша должна остаться — иначе жителям негде стоять,
-    /// а домам и рощам негде поместиться.
+    /// Больше этой доли карты озеро не занимает. Озеро крупное (радиус 100–190 м) и на карте
+    /// 200 м оно больше мира, поэтому его уводит за край, а не ставит в центр: на карте
+    /// остаётся берег, и суша — жителям, домам и рощам. Четверть — это уже заметное
+    /// море, и больше воды на карте быть не должно ни на каком размере.
     /// </summary>
-    private const double LAKE_MAX_MAP_SHARE = 0.40;
+    private const double LAKE_MAX_MAP_SHARE = 0.25;
+
+    /// <summary>
+    /// Какую долю карты занимает озеро, уведённое за край: 15–21 %. Потолок
+    /// <see cref="LAKE_MAX_MAP_SHARE"/> оставлен запасом — заливы и округление сетки
+    /// подсчёта добавляют к доле воды сверх подбираемой глубины.
+    /// </summary>
+    private const double LAKE_TARGET_SHARE_MIN = 0.15;
+    private const double LAKE_TARGET_SHARE_MAX = 0.21;
+
+    /// <summary>
+    /// Сколько шагов деления пополам уходит на подбор глубины, с которой озеро уходит
+    /// за край. Доля воды считается по сетке 128×128, точнее глубину подбирать незачем.
+    /// </summary>
+    private const int LAKE_DEPTH_STEPS = 12;
 
     /// <summary>
     /// Какая доля самого озера должна попасть на карту: меньше — это не озеро, а мокрый
@@ -281,9 +296,10 @@ internal sealed class LandscapeGenerator(WorldSettings settings)
     }
 
     /// <summary>
-    /// Озеро: одно на карту, крупное. Край карты его режет — на маленькой карте вода уходит
-    /// за границу («озеро больше мира»), но больше <see cref="LAKE_MAX_MAP_SHARE"/> карты
-    /// вода не занимает: суша остаётся жителям, домам и рощам.
+    /// Озеро: одно на карту, крупное — радиус задан в метрах (100–190 м) и от карты не зависит.
+    /// На большой карте оно влезает целиком; на маленькой оно больше мира, поэтому его центр
+    /// уводится за край: на карте остаётся берег, и вода занимает не больше
+    /// <see cref="LAKE_MAX_MAP_SHARE"/> её площади.
     /// </summary>
     private LandscapeItem CreateLake()
     {
@@ -292,49 +308,32 @@ internal sealed class LandscapeGenerator(WorldSettings settings)
             var rx = RandCells(LAKE_RADIUS_MIN_CELLS, LAKE_RADIUS_MAX_CELLS);
             var ry = rx * RND.Double(0.72, 1.0);
 
-            // Первые попытки — центр на карте (на большой карте озеро влезает целиком);
-            // дальше центр уводим за край: иначе на карте 200 м озеро радиусом 150 м
-            // залило бы весь мир.
-            var (cx, cy) = attempt < LAKE_ATTEMPTS_INSIDE
-                ? (RND.Double(0, 1), RND.Double(0, 1))
-                : OffMapCenter(rx, ry);
+            // Центр «на карте» тянем всегда, даже когда озеро туда не влезет: на большой
+            // карте, где оно влезает целиком, порядок случайных чисел остаётся прежним,
+            // и мир на том же сиде не меняется без причины (порядок RND — часть мира).
+            var cx = RND.Double(0, 1);
+            var cy = RND.Double(0, 1);
 
-            var parts = ClipToMap(BuildLakeParts(cx, cy, rx, ry));
+            // Форма строится один раз, в начале координат: дальше её только сдвигают.
+            // Иначе подбор сдвига за край тратил бы случайные числа.
+            var shape = BuildLakeParts(0, 0, rx, ry);
+            var area = Math.PI * rx * ry * LAKE_SHAPE_FILL;
 
-            if (parts.Length < 4)
-                continue;   // от озера осталась одна полоска у края — это не озеро
+            // Озеро само по себе больше четверти карты — ставить его в центр незачем:
+            // даже обрезанное краем оно займёт слишком много. Такое уводим за край.
+            var lake = area <= LAKE_MAX_MAP_SHARE && attempt < LAKE_ATTEMPTS_INSIDE
+                ? TryPlaceLake(shape, area, cx, cy)
+                : PushLakeOffMap(shape, area);
 
-            // сколько воды реально легло на карту, и сколько её было всего:
-            // первое не должно задавить сушу, второе — уйти за край больше чем на 2/3
-            var share = MapShare(parts);
-            var nominalShare = Math.PI * rx * ry * LAKE_SHAPE_FILL;
-
-            // порог видимой части — не больше 10% карты: на маленькой карте озеро целиком
-            // больше её (радиус 100–190 м при стороне 100 м), и без этого ограничителя
-            // проверка требовала бы больше воды, чем есть места, — все попытки отваливались бы,
-            // и мир получал озеро-заплатку в центре
-            var visibleNeeded = Math.Min(nominalShare * LAKE_MIN_VISIBLE_SHARE, LAKE_MIN_MAP_SHARE);
-
-            if (share > LAKE_MAX_MAP_SHARE || share < visibleNeeded)
-                continue;
-
-            // озеро не должно разрезать карту надвое: если вода срезает сразу обе
-            // противоположные границы, обойти её негде, и левый берег с правым
-            // (или верх с низом) становятся двумя разными мирами
-            if (SpansMap(parts))
-                continue;
-
-            var bounds = Rect.Union(parts);
-
-            if (_taken.Overlaps(bounds))
+            if (lake is null)
                 continue;
 
             // в сетку занятости кладём плиты, а не габарит: габарит большого озера —
             // это полкарты, и суша внутри него осталась бы без деревьев и камней
-            foreach (var part in parts)
+            foreach (var part in lake.Value.Parts)
                 _taken.Add(part);
 
-            return new LandscapeItem(ObstacleKind.Lake, parts, LargestPartCenter(parts));
+            return lake.Value;
         }
 
         // ничего не нашлось (карта крошечная или уже занята) — маленькое озеро в центр
@@ -348,20 +347,104 @@ internal sealed class LandscapeGenerator(WorldSettings settings)
     }
 
     /// <summary>
+    /// Поставить озеро центром в точке (доли карты) и проверить, что получилось озеро,
+    /// а не лужа у края и не море на полкарты.
+    /// </summary>
+    /// <param name="area">Площадь самого озера в долях карты — чтобы понять, мало ли воды осталось.</param>
+    private LandscapeItem? TryPlaceLake(Rect[] shape, double area, double cx, double cy)
+    {
+        var parts = ClipToMap(ShapeAt(shape, new Point(cx, cy)));
+
+        if (parts.Length < 4)
+            return null;   // от озера осталась одна полоска у края — это не озеро
+
+        // сколько воды реально легло на карту, и сколько её было всего:
+        // первое не должно задавить сушу, второе — уйти за край больше чем на 2/3
+        var share = MapShare(parts);
+
+        // порог видимой части — не больше 10% карты: на маленькой карте озеро целиком
+        // больше её (радиус 100–190 м при стороне 100 м), и без этого ограничителя
+        // проверка требовала бы больше воды, чем есть места, — все попытки отваливались бы,
+        // и мир получал озеро-заплатку в центре
+        var visibleNeeded = Math.Min(area * LAKE_MIN_VISIBLE_SHARE, LAKE_MIN_MAP_SHARE);
+
+        if (share > LAKE_MAX_MAP_SHARE || share < visibleNeeded)
+            return null;
+
+        // озеро не должно разрезать карту надвое: если вода срезает сразу обе
+        // противоположные границы, обойти её негде, и левый берег с правым
+        // (или верх с низом) становятся двумя разными мирами
+        if (SpansMap(parts))
+            return null;
+
+        if (_taken.Overlaps(Rect.Union(parts)))
+            return null;
+
+        return new LandscapeItem(ObstacleKind.Lake, parts, LargestPartCenter(parts));
+    }
+
+    /// <summary>Плиты озера, сдвинутые центром в точку: форма строится в начале координат.</summary>
+    private static Rect[] ShapeAt(Rect[] shape, Point center)
+    {
+        var shifted = new Rect[shape.Length];
+
+        for (int i = 0; i < shape.Length; ++i)
+            shifted[i] = shape[i].Offset(center);
+
+        return shifted;
+    }
+
+    /// <summary>
+    /// Увести озеро за край карты: вода заходит с одной стороны, как берег большого озера.
+    /// Глубину подбираем под <see cref="LAKE_TARGET_SHARE_MIN"/>–<see cref="LAKE_TARGET_SHARE_MAX"/>,
+    /// а не «на глаз»: при случайной глубине на маленькой карте доля воды гуляет от лужи
+    /// до полумира, и озеро занимает треть карты, хотя должно — пятую часть.
+    /// </summary>
+    private LandscapeItem? PushLakeOffMap(Rect[] shape, double area)
+    {
+        var target = RND.Double(LAKE_TARGET_SHARE_MIN, LAKE_TARGET_SHARE_MAX);
+        var side = RND.Int(4);
+        var along = RND.Double(0, 1);   // где вдоль берега стоит озеро
+        var bounds = Rect.Union(shape);
+        var extent = Math.Max(bounds.Width, bounds.Height) + Math.Max(bounds.Right, bounds.Bottom);
+
+        // Доля воды убывает с глубиной: при нуле карта режет озеро пополам, при
+        // «заведомо за краем» воды нет вовсе. Деление пополам находит нужную глубину
+        // (сетка подсчёта всё равно грубее шага).
+        var inside = 0.0;
+        var outside = extent;
+
+        for (int step = 0; step < LAKE_DEPTH_STEPS; ++step)
+        {
+            var middle = (inside + outside) / 2;
+            var share = MapShare(ClipToMap(ShapeAt(shape, OffMapCenter(side, along, middle))));
+
+            if (share > target)
+                inside = middle;
+            else
+                outside = middle;
+        }
+
+        var center = OffMapCenter(side, along, (inside + outside) / 2);
+
+        return TryPlaceLake(shape, area, center.X, center.Y);
+    }
+
+    /// <summary>
     /// Центр за краем карты: вода заходит с одной стороны, как берег большого озера —
     /// так на маленькой карте озеро режется границей, а не заливает её целиком.
     /// </summary>
-    private static (double X, double Y) OffMapCenter(double rx, double ry)
+    /// <param name="side">0 — слева, 1 — справа, 2 — сверху, 3 — снизу.</param>
+    /// <param name="along">Где вдоль берега стоит центр озера.</param>
+    /// <param name="depth">Насколько центр вынесен за карту.</param>
+    private static Point OffMapCenter(int side, double along, double depth)
     {
-        var depthX = RND.Double(0.05, 0.70) * rx;
-        var depthY = RND.Double(0.05, 0.70) * ry;
-
-        return RND.Int(4) switch
+        return side switch
         {
-            0 => (-depthX, RND.Double(0, 1)),
-            1 => (1 + depthX, RND.Double(0, 1)),
-            2 => (RND.Double(0, 1), -depthY),
-            _ => (RND.Double(0, 1), 1 + depthY),
+            0 => new Point(-depth, along),
+            1 => new Point(1 + depth, along),
+            2 => new Point(along, -depth),
+            _ => new Point(along, 1 + depth),
         };
     }
 

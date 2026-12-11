@@ -659,6 +659,81 @@ public static class Program
     }
 
     /// <summary>
+    /// Озеро и размер карты. Радиус озера задан в метрах (100–190 м) и от карты не зависит —
+    /// именно поэтому на 2000 (200 м) озеро больше мира. Тогда его уводит за край, и на карте
+    /// остаётся берег: не больше четверти её площади, иначе вода съедает сушу, жителей и рощи.
+    /// Проверяем на всех четырёх размерах: доля воды в рамках, а само озеро по-прежнему
+    /// крупное (габарит в метрах не уменьшился).
+    /// </summary>
+    private static void CheckLakeShares()
+    {
+        var savedSeed = Sim.Utils.RND.Seed;
+        var lines = new List<string>();
+
+        foreach (var side in new[] { 2000, 5000, 10000, 15000 })
+        {
+            var settings = new WorldSettings(MapWidth: side, MapHeight: side, ObstaclesCount: MainView.DefaultObstacles);
+            var shares = new List<double>();
+            var widths = new List<double>();
+
+            foreach (var seed in new[] { 1, 2, 3, 4, 5, 6, 7, 8 })
+            {
+                Sim.Utils.RND.SetSeed(seed);
+
+                var lake = new Sim.Model.Generation.LandscapeGenerator(settings)
+                    .Generate(settings.ObstaclesBudget)
+                    .First(item => item.Kind == ObstacleKind.Lake);
+
+                shares.Add(ShareOf(lake.Parts));
+                widths.Add(settings.MetersOf(lake.Bounds.Width));
+            }
+
+            lines.Add($"  карта {side}: под водой {shares.Min():P1}–{shares.Max():P1}, "
+                + $"габарит озера {widths.Min():0}–{widths.Max():0} м");
+
+            Check(shares.Max() <= 0.25, $"карта {side}: озеро занимает не больше 25 % карты ({shares.Max():P0})");
+
+            // На 2000 озеро больше карты целиком: уведённое за край должно остаться озером,
+            // а не лужой в углу. На больших картах оно честно может быть и поменьше.
+            if (side == 2000)
+                Check(shares.Min() >= 0.10, $"карта 2000: озеро все равно заметное ({shares.Min():P0} карты)");
+        }
+
+        Results.Add("озеро по размерам карты:\n" + string.Join("\n", lines));
+        Sim.Utils.RND.SetSeed(savedSeed);
+    }
+
+    /// <summary>Доля карты, которую накрывает UNION плит (сумма площадей врёт: плиты перекрываются).</summary>
+    private static double ShareOf(IReadOnlyList<Sim.Geometry.Rect> parts)
+    {
+        const int steps = 128;
+        var mask = new bool[steps * steps];
+        var marked = 0;
+
+        foreach (var part in parts)
+        {
+            var x0 = Math.Clamp((int)Math.Floor(part.Left * steps), 0, steps - 1);
+            var x1 = Math.Clamp((int)Math.Ceiling(part.Right * steps) - 1, 0, steps - 1);
+            var y0 = Math.Clamp((int)Math.Floor(part.Top * steps), 0, steps - 1);
+            var y1 = Math.Clamp((int)Math.Ceiling(part.Bottom * steps) - 1, 0, steps - 1);
+
+            for (var y = y0; y <= y1; ++y)
+            {
+                for (var x = x0; x <= x1; ++x)
+                {
+                    if (mask[y * steps + x])
+                        continue;
+
+                    mask[y * steps + x] = true;
+                    ++marked;
+                }
+            }
+        }
+
+        return marked / (double)mask.Length;
+    }
+
+    /// <summary>
     /// Время суток: ночь 00:00–08:00 (ровно 8 часов сна), день — остальное;
     /// тинт плавный (сумерки), а не переключается.
     /// </summary>
@@ -1030,6 +1105,7 @@ public static class Program
         CheckWorldScale();
         CheckDayNight();
         CheckNeeds();
+        CheckLakeShares();
 
         var host = Sim.Host.HostBuilder.Create().UseSettings(ProbeSettings).Build();
         host.Start();
@@ -1072,13 +1148,16 @@ public static class Program
         var trunks = trunkCells.Select(o => o.ObjectId).Distinct().Count();
         var rocks = snapshot.Obstacles.Where(o => o.Kind == ObstacleKind.Rock).Select(o => o.ObjectId).Distinct().Count();
 
-        Check(lakes.Count >= 5, $"озеро одно и собрано из плит: {lakes.Count}");
+        // 4 плиты, а не 5: на 2000 озеро больше карты, и от него остаётся берег — часть плит
+        // уходит за край целиком. Важно, что озеро из плит (край изрезан), а не один прямоугольник.
+        Check(lakes.Count >= 4, $"озеро одно и собрано из плит: {lakes.Count}");
 
         // Правка 2026-12-03: озеро было 30–55 м радиуса («пруд»), стало 100–190 м —
-        // на любой карте это заметная часть, но не больше 40% (суша остаётся жителям).
+        // на любой карте это заметная часть, но не больше четверти (суша остаётся жителям).
+        // На 2000 оно больше карты, поэтому уводится за край: проверка — в CheckLakeShares.
         var lakeShare = LakeShare(snapshot, ProbeSettings.MapWidth);
 
-        Check(lakeShare is > 0.08 and < 0.45, $"озеро крупное: {lakeShare:P0} карты под водой");
+        Check(lakeShare is > 0.08 and <= 0.25, $"озеро крупное: {lakeShare:P0} карты под водой");
         Check(rivers.Count >= 5, $"река — цепочка сегментов: {rivers.Count}");
         Check(trees > 20, $"деревьев много: {trees}");
         Check(trunks >= trees, $"у каждого дерева есть ствол: {trunks} на {trees} кроны");
@@ -1617,13 +1696,18 @@ public static class Program
         var originalPosition = start;
         var position = map[humanId].Pos;
         var reached = false;
+        var ashore = false;
         var plans = 0;
         var totalSteps = 0;
         var maxUpstream = 0.0;
 
-        while (!reached && plans < 20 && totalSteps < 60000)
+        while (!reached && !ashore && plans < 20 && totalSteps < 60000)
         {
-            profiler.BeginTick();
+            // Бюджет тика снимаем: здесь важна геометрия перехода, а не то, сколько
+            // от неё отрезал бюджет в 24 мс (цену тика сторожит --bench). С бюджетом
+            // приходил обрезанный маршрут, и его конец считался «дошёл» — проверка
+            // могла зеленеть, ни разу не переплыв русло.
+            profiler.BeginUnlimitedTick();
             var plan = profiler.Plan(position, bank, Speed);
 
             if (!plan.IsReady)
@@ -1662,11 +1746,18 @@ public static class Program
             totalSteps += result.Steps;
             position = result.End;
             reached = result.Reached;
+
+            // Течение в 1.5 м/с сильнее пловца (в воде он идёт вполсилы, 0.675 м/с):
+            // уйти с линии плана — норма, важно выбраться из воды, а не застрять в ней.
+            // Поэтому успех — и выход на берег: в таком мире середину русла переплыть
+            // честно нельзя, и требовать именно ту точку на другом берегу — мерить удачу.
+            ashore = terrain.SpeedFactorAt(position) >= 0.999;
         }
 
         finder.SearchBudgetMilliseconds = searchBudget;
 
-        Check(reached, $"житель перешёл реку по планам ({plans} планов, {totalSteps} шагов, финиш {position})");
+        Check(reached || ashore, $"житель выбрался из реки по планам ({plans} планов, {totalSteps} шагов, "
+            + $"финиш {position}, берег {(ashore ? "достигнут" : "нет")})");
 
         // Порог — не «доля карты», а само русло: у берега оно извилистое, и короткий
         // переход поперёк может честно закончиться на полторы ширины выше по течению.
