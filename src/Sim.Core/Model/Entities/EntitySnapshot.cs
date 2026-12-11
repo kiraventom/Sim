@@ -4,13 +4,11 @@ namespace Sim.Model.Entities;
 
 public class EntitySnapshot
 {
-    private readonly List<AreaEntity> _areas = new();
     private readonly List<ObstacleEntity> _obstacles = new();
     private readonly List<PathPartEntity> _pathParts = new();
     private readonly List<HumanEntity> _humans = new();
     private readonly List<BuildingEntity> _buildings = new();
 
-    public IReadOnlyList<AreaEntity> Areas => _areas;
     public IReadOnlyList<ObstacleEntity> Obstacles => _obstacles;
     public IReadOnlyList<PathPartEntity> PathParts => _pathParts;
     public IReadOnlyList<HumanEntity> Humans => _humans;
@@ -27,7 +25,6 @@ public class EntitySnapshot
     public double WorldHours { get; set; } = Sim.Model.DayNight.START_HOUR;
 
     internal void Add(ObstacleEntity obstacle) => _obstacles.Add(obstacle);
-    internal void Add(AreaEntity area) => _areas.Add(area);
 
     /// <summary>
     /// Добавить пачкой — так в снапшот попадают неподвижные объекты из кэша
@@ -41,7 +38,6 @@ public class EntitySnapshot
 
     internal void Clear()
     {
-        _areas.Clear();
         _obstacles.Clear();
         _pathParts.Clear();
         _humans.Clear();
@@ -52,7 +48,6 @@ public class EntitySnapshot
     {
         Clear();
 
-        _areas.AddRange(source.Areas);
         _obstacles.AddRange(source.Obstacles);
         _pathParts.AddRange(source.PathParts);
         _humans.AddRange(source.Humans);

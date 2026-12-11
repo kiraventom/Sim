@@ -28,12 +28,20 @@ public static class Brushes
     public static SKPaint Rock { get; } = new SKPaint { Color = new SKColor(0x76, 0x72, 0x6C) };
     public static SKPaint Forest { get; } = new SKPaint { Color = new SKColor(0x24, 0x5C, 0x33) };
 
-    /// <summary>Ствол дерева: тёмное пятно в центре кроны — единственное непроходимое в дереве.</summary>
-    public static SKPaint Trunk { get; } = new SKPaint { Color = new SKColor(0x3B, 0x2A, 0x1C) };
-    public static SKPaint Lake { get; } = new SKPaint { Color = new SKColor(0x1D, 0x4E, 0x8C) };
-    public static SKPaint River { get; } = new SKPaint { Color = new SKColor(0x2C, 0x84, 0xC4) };
+    /// <summary>
+    /// Ствол дерева: пятно в центре кроны — единственное непроходимое в дереве.
+    /// Тот же зелёный, что у кроны, но заметно темнее (тот же оттенок и насыщенность,
+    /// светлота ниже), чтобы ствол читался на кроне, но не выпадал из «леса».
+    /// </summary>
+    public static SKPaint Trunk { get; } = new SKPaint { Color = new SKColor(0x1A, 0x42, 0x25) };
+
+    /// <summary>
+    /// Вода одна на всё: река и озеро рисуются одним цветом — по просьбе автора
+    /// разницы между ними в цвете быть не должно.
+    /// </summary>
+    public static SKPaint Water { get; } = new SKPaint { Color = new SKColor(0x1D, 0x4E, 0x8C) };
+
     public static SKPaint Building { get; } = new SKPaint { Color = SKColors.Azure };
-    public static SKPaint Area { get; } = new SKPaint { Color = SKColors.White.WithAlpha(70) };
     public static SKPaint Background { get; } = new SKPaint { Color = new SKColor(0x22, 0x22, 0x22) };
     public static SKPaint Visor { get; } = new SKPaint { Color = new SKColor(0xEE, 0x33, 0x33), IsStroke = true, PathEffect = SKPathEffect.CreateDash([ 5, 5 ], 0) };
 
@@ -45,10 +53,12 @@ public static class Brushes
     public static SKPaint SelectedRock { get; } = ApplySelection(Rock);
     public static SKPaint SelectedForest { get; } = ApplySelection(Forest);
     public static SKPaint SelectedTrunk { get; } = ApplySelection(Trunk);
-    public static SKPaint SelectedLake { get; } = ApplySelection(Lake);
-    public static SKPaint SelectedRiver { get; } = ApplySelection(River);
+    public static SKPaint SelectedWater { get; } = ApplySelection(Water);
 
-    /// <summary>Цвет препятствия по типу: озеро синее, река голубая, крона зелёная, ствол тёмный, камень серый.</summary>
+    /// <summary>
+    /// Цвет препятствия по типу: вода (озеро и река) синяя, крона зелёная, ствол тёмно-зелёный,
+    /// камень серый.
+    /// </summary>
     public static SKPaint ObstaclePaint(ObstacleKind kind, bool selected) => (kind, selected) switch
     {
         (ObstacleKind.Rock, false) => Rock,
@@ -57,10 +67,10 @@ public static class Brushes
         (ObstacleKind.Forest, true) => SelectedForest,
         (ObstacleKind.Trunk, false) => Trunk,
         (ObstacleKind.Trunk, true) => SelectedTrunk,
-        (ObstacleKind.Lake, false) => Lake,
-        (ObstacleKind.Lake, true) => SelectedLake,
-        (ObstacleKind.River, false) => River,
-        (ObstacleKind.River, true) => SelectedRiver,
+        (ObstacleKind.Lake, false) => Water,
+        (ObstacleKind.Lake, true) => SelectedWater,
+        (ObstacleKind.River, false) => Water,
+        (ObstacleKind.River, true) => SelectedWater,
         (_, false) => Obstacle,
         _ => SelectedObstacle,
     };
