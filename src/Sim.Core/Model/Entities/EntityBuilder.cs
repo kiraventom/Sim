@@ -98,8 +98,6 @@ internal class EntityBuilder
                 // он не влезает (дом непроходим) — на карте он был бы точкой у порога
                 snapshot.Add(new HumanEntity(human.Id, absRect, human.Name));
             }
-
-            AddAreas(snapshot, human.Id, rect);
         }
 
         return snapshot;
@@ -168,26 +166,6 @@ internal class EntityBuilder
             var pointB = nextNode.Value.ToEntityPoint(settings);
             snapshot.Add(new PathPartEntity(id, pointA, pointB, false, false));
             node = node.Next;
-        }
-    }
-
-    private void AddAreas(EntitySnapshot snapshot, int id, Rect rect)
-    {
-        if (id != SelectedObjectId)
-            return;
-
-        var grid = map.GetAreaGrid(rect);
-        for (int r = grid.Top; r <= grid.Bottom; ++r)
-        {
-            for (int c = grid.Left; c <= grid.Right; ++c)
-            {
-                var areaSize = new Size(1.0 / Map.AREAS_COUNT, 1.0 / Map.AREAS_COUNT);
-                var areaPos = new Point((double)c / Map.AREAS_COUNT + areaSize.Width / 2, (double)r / Map.AREAS_COUNT + areaSize.Height / 2);
-                var areaRect = new Rect(areaPos, areaSize);
-                var areaAbsRect = areaRect.ToEntityRect(settings);
-                var area = new AreaEntity(id, areaAbsRect);
-                snapshot.Add(area);
-            }
         }
     }
 }

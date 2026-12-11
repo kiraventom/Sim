@@ -320,19 +320,6 @@ public abstract class Renderer
             }
         }
 
-        foreach (var entity in _snapshot.Areas)
-        {
-            var isSelected = entity.ObjectId == selectedObjectId;
-            if (!isSelected)
-                continue;
-
-            var brush = Brushes.Area;
-
-            var rect = ToSKRect(entity.Rect);
-            ApplyRenderScale(ref rect);
-            DrawRect(canvas, ref rect, brush);
-        }
-
         foreach (var entity in _snapshot.Humans)
         {
             var isSelected = entity.ObjectId == selectedObjectId;
