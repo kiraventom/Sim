@@ -2,6 +2,7 @@
 using Sim.Geometry;
 using Sim.Model.Objects;
 using Sim.Model.Objects.Obstacles;
+using Sim.Utils;
 using System;
 using System.Collections.Generic;
 
@@ -120,14 +121,30 @@ internal class World
     public Point NearestWaterPoint(Point from) => Terrain.NearestWaterPoint(from);
 
     /// <summary>
-    /// Ближайшее место под деревом — там спит и отдыхает житель без дома. Дерево — это
-    /// крона (крупная, 4–12 м) плюс ствол в её центре: ствол непроходим, крона нет,
-    /// поэтому берётся ближайшая проходимая точка кроны, а не её центр — центр и есть ствол.
+    /// Место сна/отдыха под деревом для жителя без дома.
+    ///
+    /// Дерево — это крона (крупная, 3–5 м в радиусе) плюс ствол в её центре: ствол
+    /// непроходим, крона нет, поэтому место берётся внутри кроны, но в обход ствола
+    /// с зазором. Точка внутри кроны — случайная и с перекосом к стволу: раньше бралась
+    /// ближайшая к жителю точка кроны, то есть её край, и все, кто подходил с одной
+    /// стороны, ложились пиксель в пиксель на одном месте.
+    ///
+    /// Дерево выбирается среди ближних, но свободные (под которыми никого нет) в приоритете:
+    /// у жителей без дома крона — общая спальня, и лежать под деревом, где уже устроились,
+    /// незачем, если рядом пустое.
+    /// <paramref name="selfId"/> — сам житель: его не считаем занявшим крону.
     /// </summary>
-    public Point NearestCrownPoint(Point from)
+    public Point CrownBedPoint(Point from, int selfId = -1)
     {
-        var best = Point.INVALID;
-        var bestDistance = double.MaxValue;
+        if (from.IsInvalid())
+            return Point.INVALID;
+
+        CollectHumanPoints(selfId);
+
+        _crowns.Clear();
+
+        var nearest = double.MaxValue;
+        var nearestSize = 0.0;
 
         foreach (var id in Map.Rects.Keys)
         {
@@ -136,77 +153,217 @@ internal class World
 
             foreach (var part in crown.Parts)
             {
-                if (ClosestPassablePoint(part, from) is not Point point)
+                var distance = DistanceToRect(from, part);
+
+                _crowns.Add((part, distance));
+
+                if (distance >= nearest)
                     continue;
 
-                var distance = (point - from).Length;
-
-                if (distance >= bestDistance)
-                    continue;
-
-                bestDistance = distance;
-                best = point;
+                nearest = distance;
+                nearestSize = part.Width;
             }
         }
 
-        return best;
+        if (_crowns.Count == 0)
+            return Point.INVALID;
+
+        // Дальше этого свободное дерево уже не предпочитаем занятому: идти через полкарты
+        // за пустой кроной — хуже, чем лечь под соседней занятой.
+        var reach = nearest * FREE_CROWN_REACH + nearestSize;
+
+        _rejectedCrowns.Clear();
+
+        for (int pick = 0; pick < CROWN_PICKS; ++pick)
+        {
+            // свободные в приоритете; если таких в досягаемости нет — любая ближняя
+            if (!TryPickCrown(reach, freeOnly: true, out var crown)
+                && !TryPickCrown(reach, freeOnly: false, out crown))
+                return Point.INVALID;
+
+            var point = CrownBedPointIn(crown);
+
+            if (!point.IsInvalid())
+                return point;
+
+            // крона зажата стволами соседей — житель туда не влезает, берём другую
+            _rejectedCrowns.Add(crown);
+        }
+
+        return Point.INVALID;
     }
 
     /// <summary>
-    /// Ближайшая проходимая точка внутри прямоугольника. Ближайшая к жителю точка может
-    /// прийтись на ствол — тогда берётся ближайшая из остальных (центр, середины половин).
+    /// Во сколько раз дальше может быть свободная крона, чтобы её всё ещё предпочли занятой
+    /// (плюс ширина кроны ближайшего дерева — иначе на пустой роще выбор был бы слишком узким).
     /// </summary>
-    private Point? ClosestPassablePoint(Rect rect, Point from)
+    private const double FREE_CROWN_REACH = 2.0;
+
+    /// <summary>Сколько крон пробуем, прежде чем сказать «под деревом лечь негде».</summary>
+    private const int CROWN_PICKS = 3;
+
+    /// <summary>Сколько раз бросаем точку под кроной, прежде чем сдаться.</summary>
+    private const int BED_ATTEMPTS = 16;
+
+    /// <summary>На сколько шагов бьём луч от ствола к краю кроны, когда ищем, где житель помещается.</summary>
+    private const int CROWN_FIT_STEPS = 16;
+
+    /// <summary>Кроны-кандидаты текущего выбора (переиспользуется, чтобы не мусорить в тике).</summary>
+    private readonly List<(Rect Crown, double Distance)> _crowns = [];
+
+    /// <summary>Кроны, которые уже отвергли в этом выборе: в них житель не помещается.</summary>
+    private readonly List<Rect> _rejectedCrowns = [];
+
+    /// <summary>Где стоят остальные жители: по ним и понятно, занята ли крона.</summary>
+    private readonly List<Point> _humanPoints = [];
+
+    /// <summary>Выбрать крону из ближних: с весом 1/(расстояние + радиус), свободные — если попросили.</summary>
+    private bool TryPickCrown(double reach, bool freeOnly, out Rect crown)
     {
-        Point? best = null;
-        var bestDistance = double.MaxValue;
+        crown = Rect.INVALID;
 
-        foreach (var point in InteriorPoints(rect, from))
+        var total = 0.0;
+
+        foreach (var (candidate, distance) in _crowns)
         {
-            if (!Terrain.IsPassable(point))
+            if (!IsCandidate(candidate, distance, reach, freeOnly))
                 continue;
 
-            var distance = (point - from).Length;
-
-            if (distance >= bestDistance)
-                continue;
-
-            bestDistance = distance;
-            best = point;
+            total += CrownWeight(candidate, distance);
         }
 
-        return best;
+        if (total <= 0)
+            return false;
+
+        var pick = RND.Double() * total;
+
+        foreach (var (candidate, distance) in _crowns)
+        {
+            if (!IsCandidate(candidate, distance, reach, freeOnly))
+                continue;
+
+            crown = candidate;
+            pick -= CrownWeight(candidate, distance);
+
+            if (pick <= 0)
+                return true;
+        }
+
+        // досюда доходят только на округлении — берём последнюю подходящую
+        return !crown.IsInvalid();
+    }
+
+    /// <summary>Годится ли крона в этом выборе: в досягаемости, не отвергнута, свободна (если надо).</summary>
+    private bool IsCandidate(Rect crown, double distance, double reach, bool freeOnly)
+    {
+        if (distance > reach || _rejectedCrowns.Contains(crown))
+            return false;
+
+        return !freeOnly || !IsOccupied(crown);
+    }
+
+    /// <summary>Вес кроны: ближние выпадают чаще, но и дальние в пределах досягаемости возможны.</summary>
+    private static double CrownWeight(Rect crown, double distance) =>
+        1.0 / (distance + crown.Width / 2 + 1e-9);
+
+    /// <summary>Где стоят остальные жители (кроме <paramref name="selfId" />, кроме тех, кто в доме).</summary>
+    private void CollectHumanPoints(int selfId)
+    {
+        _humanPoints.Clear();
+
+        foreach (var obj in _objects.Values)
+        {
+            if (obj is not Human human || human.Id == selfId || !human.IsOutside)
+                continue;
+
+            var rect = Map[human.Id];
+
+            if (!rect.IsInvalid())
+                _humanPoints.Add(rect.Pos);
+        }
+    }
+
+    /// <summary>Под кроной уже кто-то стоит (или спит) — такая крона не в приоритете.</summary>
+    private bool IsOccupied(Rect crown)
+    {
+        foreach (var point in _humanPoints)
+        {
+            if (crown.Contains(point))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Расстояние от точки до прямоугольника: 0, если точка внутри.</summary>
+    private static double DistanceToRect(Point point, Rect rect)
+    {
+        var dx = Math.Max(0, Math.Max(rect.Left - point.X, point.X - rect.Right));
+        var dy = Math.Max(0, Math.Max(rect.Top - point.Y, point.Y - rect.Bottom));
+
+        return dx > 0 || dy > 0 ? Math.Sqrt(dx * dx + dy * dy) : 0;
     }
 
     /// <summary>
-    /// Точки-кандидаты внутри кроны: ближайшая к жителю, центр и середины половин.
-    /// На маленькой кроне центр бывает занят стволом, а середины половин — уже нет.
+    /// Точка внутри кроны: случайная, но ближе к стволу, а не у края.
+    ///
+    /// По случайному лучу от ствола наружу находим первое место, где житель помещается
+    /// (ствол с зазором занимает центр кроны, и вплотную к нему не встать), и бросаем точку
+    /// в остатке луча с перекосом к стволу: квадрат равномерного числа даёт медиану в четверти
+    /// кольца, а край кроны остаётся достижимым, но редким. Раньше бралась ближайшая к жителю
+    /// точка кроны — то есть её край, и все, кто подходил с одной стороны, ложились пиксель
+    /// в пиксель на одном месте.
     /// </summary>
-    private static IEnumerable<Point> InteriorPoints(Rect rect, Point from)
+    private Point CrownBedPointIn(Rect crown)
     {
-        yield return ClosestPoint(rect, from);
-        yield return rect.Center;
+        var human = Settings.CellsSize(Human.SIZE_CELLS);
+        var halfWidth = crown.Width / 2 - human.Width / 2;
+        var halfHeight = crown.Height / 2 - human.Height / 2;
 
-        var dx = rect.Width / 4;
-        var dy = rect.Height / 4;
+        if (halfWidth <= 0 || halfHeight <= 0)
+            return Point.INVALID;
 
-        for (int sy = -1; sy <= 1; sy += 2)
+        for (int attempt = 0; attempt < BED_ATTEMPTS; ++attempt)
         {
-            for (int sx = -1; sx <= 1; sx += 2)
-                yield return new Point(rect.Center.X + sx * dx, rect.Center.Y + sy * dy);
+            var angle = RND.Double(0, Math.PI * 2);
+            var direction = new Point(Math.Cos(angle), Math.Sin(angle));
+
+            var closest = NearestFittingShare(crown, direction, halfWidth, halfHeight, human);
+
+            // на этом луче не помещается нигде вплоть до края кроны — берём другой луч
+            if (closest >= 1.0)
+                continue;
+
+            var share = closest + (1.0 - closest) * RND.Double() * RND.Double();
+            var point = CrownPoint(crown, direction, share, halfWidth, halfHeight);
+
+            if (Terrain.IsPassable(new Rect(point, human)))
+                return point;
         }
+
+        return Point.INVALID;
     }
 
-    /// <summary>Ближайшая точка прямоугольника (внутри него): под кроной стоять можно.</summary>
-    private static Point ClosestPoint(Rect rect, Point from)
+    /// <summary>Точка на луче из центра кроны: <paramref name="share" /> 0 — ствол, 1 — край кроны.</summary>
+    private static Point CrownPoint(Rect crown, Point direction, double share, double halfWidth, double halfHeight) =>
+        crown.Center + new Point(direction.X * share * halfWidth, direction.Y * share * halfHeight);
+
+    /// <summary>
+    /// Насколько близко к стволу по этому лучу житель помещается: идём от центра наружу
+    /// шагами в 1/16 полуширины. Возвращает 1.0, если не помещается нигде до края кроны.
+    /// </summary>
+    private double NearestFittingShare(Rect crown, Point direction, double halfWidth, double halfHeight, Size human)
     {
-        // отступ в одну тысячную карты: ровно на границе плиты местность ещё считается
-        // чужой (сетка округляет книзу), и житель вставал бы «в стену»
-        const double inset = 1e-3;
+        for (int step = 1; step <= CROWN_FIT_STEPS; ++step)
+        {
+            var share = step / (double)CROWN_FIT_STEPS;
+            var point = CrownPoint(crown, direction, share, halfWidth, halfHeight);
 
-        var x = Math.Clamp(from.X, rect.Left + inset, rect.Right - inset);
-        var y = Math.Clamp(from.Y, rect.Top + inset, rect.Bottom - inset);
+            if (Terrain.IsPassable(new Rect(point, human)))
+                return share;
+        }
 
-        return new Point(x, y);
+        return 1.0;
     }
 }
+

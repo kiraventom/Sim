@@ -78,8 +78,8 @@ internal class WanderTask(World world, Map map) : HumanTask(world, map)
 /// <summary>
 /// Дневной отдых: житель останавливается на 30 минут. Если свой дом близко
 /// (<see cref="HumanTask.HOME_RANGE_METERS"/>), он идёт домой и отдыхает внутри; если дома
-/// нет — идёт под ближайшую крону, как и на ночной сон; если дом есть, но далеко —
-/// останавливается там, где был.
+/// нет — идёт под дерево, как и на ночной сон (место там выбирает <see cref="World.CrownBedPoint"/>);
+/// если дом есть, но далеко — останавливается там, где был.
 /// </summary>
 internal class RestTask(World world, Map map) : HumanTask(world, map)
 {
@@ -114,7 +114,7 @@ internal class RestTask(World world, Map map) : HumanTask(world, map)
             if (!_crownSearched)
             {
                 _crownSearched = true;
-                _crown = World.NearestCrownPoint(pos);
+                _crown = World.CrownBedPoint(pos, human.Id);
             }
 
             // леса на карте нет — отдыхаем где стоим, иначе житель ушёл бы в никуда
@@ -175,7 +175,8 @@ internal class RestTask(World world, Map map) : HumanTask(world, map)
 
 /// <summary>
 /// Ночной сон: 8 часов. Есть дом — житель идёт домой и спит внутри (на карте его не видно);
-/// нет дома — идёт под ближайшую крону (непроходимый ствол его не смущает — крона проходима)
+/// нет дома — идёт под дерево (место под кроной выбирает <see cref="World.CrownBedPoint"/>:
+/// случайная точка, чаще ближе к стволу, и по возможности под деревом, где никого нет)
 /// и спит там.
 ///
 /// Считаются только те тики, когда он уже лёг: пока идёт, он не спит. Поэтому прерывание
@@ -204,7 +205,7 @@ internal class SleepTask(World world, Map map) : HumanTask(world, map)
             if (!_bedSearched)
             {
                 _bedSearched = true;
-                _bed = World.NearestCrownPoint(pos);
+                _bed = World.CrownBedPoint(pos, human.Id);
             }
 
             // леса на карте нет — спим где стоим, иначе житель ушёл бы в никуда

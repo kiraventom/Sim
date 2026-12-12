@@ -929,14 +929,16 @@ public static class Program
             $"во сне усталость падает: {fatigueBefore:0.0000} → {human.Fatigue:0.0000}");
 
         // --- без дома: сон и отдых под кроной --------------------------------
-        // Сначала геометрия: NearestCrownPoint ведёт под крону, а не в ствол.
-        var crown = world.NearestCrownPoint(map[humanId].Pos);
+        // Сначала геометрия: CrownBedPoint ведёт под крону, а не в ствол.
+        var crown = world.CrownBedPoint(map[humanId].Pos);
 
         Check(!crown.IsInvalid(), "на карте есть крона, под которой можно спать без дома");
         Check(terrain.IsPassable(crown), "под кроной можно стоять (крона проходима)");
         Check(Near(terrain.SpeedFactorAt(crown), 1.0),
             $"под кроной скорость обычная: {terrain.SpeedFactorAt(crown):0.00}");
         Check(IsUnderCrown(map, crown), "точка сна — под кроной дерева, а не рядом");
+
+        CheckCrownBedPoints(world, map, terrain, map[humanId].Pos);
 
         // --- отдых и сон без дома: под кроной --------------------------------
         // Отдельный житель без дома: тот, что спит в доме, провёл бы в проверке 8 часов
@@ -974,6 +976,184 @@ public static class Program
         }
 
         Check(sleptUnderCrown, $"без дома житель спит под кроной (сейчас «{homeless.CurrentTaskTitle}» в {map[homeless.Id].Pos})");
+
+        CheckCrownBedNotOccupied(world, map, terrain, homeless);
+    }
+
+    /// <summary>Сколько раз бросаем место под кроной в проверке геометрии.</summary>
+    private const int CROWN_BED_DRAWS = 40;
+
+    /// <summary>
+    /// Место под кроной: случайное (двое под одним деревом не ложатся пиксель в пиксель),
+    /// не у края кроны и всегда проходимое.
+    /// </summary>
+    private static void CheckCrownBedPoints(World world, Map map, TerrainGrid terrain, Point from)
+    {
+        var points = new List<Point>();
+
+        for (int i = 0; i < CROWN_BED_DRAWS; ++i)
+        {
+            var point = world.CrownBedPoint(from);
+
+            if (!point.IsInvalid())
+                points.Add(point);
+        }
+
+        Check(points.Count == CROWN_BED_DRAWS, $"крона для сна находится всегда: {points.Count} из {CROWN_BED_DRAWS}");
+
+        if (points.Count == 0)
+            return;
+
+        var distinct = points.Distinct().Count();
+        var underCrown = points.Count(point => IsUnderCrown(map, point));
+        var passable = points.Count(point => terrain.IsPassable(point));
+        var shares = points.Select(point => CrownRadiusShare(map, point)).Where(share => share >= 0).Order().ToList();
+        var median = shares[shares.Count / 2];
+        var nearEdge = shares.Count(share => share > 0.85);
+
+        Results.Add($"место под кроной за {CROWN_BED_DRAWS} броска: разных точек {distinct}, радиус от ствола (доля полуширины): медиана {median:0.00}, у края (>0.85) {nearEdge}");
+
+        Check(distinct > CROWN_BED_DRAWS * 0.9, $"место под кроной случайное, а не одно на всех: {distinct} разных точек из {CROWN_BED_DRAWS}");
+        Check(underCrown == points.Count, $"все точки сна — под кроной: {underCrown} из {points.Count}");
+        Check(passable == points.Count, $"все точки сна проходимы: {passable} из {points.Count}");
+        Check(median < 0.8, $"точки сна тянутся к стволу, а не к краю кроны: медиана {median:0.00} полуширины");
+        Check(nearEdge < CROWN_BED_DRAWS / 4, $"у самого края кроны ложатся редко: {nearEdge} из {CROWN_BED_DRAWS}");
+    }
+
+    /// <summary>
+    /// Дерево, под которым уже лежит житель, не выбирают, пока рядом есть свободное.
+    ///
+    /// Сценарий явный: берём пару соседних крон, ставим жителя под первую и просим место
+    /// из-под второй. Смотреть на то, где житель оказался сам, нельзя: тогда ответ зависит
+    /// от того, попали ли в досягаемость соседние деревья, и проверка становится плавающей.
+    /// </summary>
+    private static void CheckCrownBedNotOccupied(World world, Map map, TerrainGrid terrain, Human homeless)
+    {
+        if (NearestCrownPair(map) is not { } pair)
+        {
+            Check(false, "на карте есть пара соседних крон — на них проверяем занятость");
+            return;
+        }
+
+        var (occupiedCrown, freeCrown) = pair;
+        var spot = SpotInCrown(occupiedCrown, world, terrain);
+
+        if (spot.IsInvalid() || !map.TryMove(homeless.Id, spot - map[homeless.Id].Pos))
+        {
+            Check(false, "жителя удалось переставить под крону занятого дерева");
+            return;
+        }
+
+        var picked = 0;
+        var intoOccupied = 0;
+
+        for (int i = 0; i < CROWN_BED_DRAWS; ++i)
+        {
+            var point = world.CrownBedPoint(freeCrown.Center);
+
+            if (point.IsInvalid())
+                continue;
+
+            ++picked;
+
+            if (FindCrowns(map, point).Contains(occupiedCrown))
+                ++intoOccupied;
+        }
+
+        Results.Add($"под соседним деревом уже спят: мест выдано {picked} из {CROWN_BED_DRAWS}, в занятую крону — {intoOccupied}");
+        Check(picked == CROWN_BED_DRAWS, $"место находится и рядом с занятым деревом: {picked} из {CROWN_BED_DRAWS}");
+        Check(intoOccupied == 0, $"под деревом уже спят — выбирается свободное: {intoOccupied} попаданий в занятую крону");
+    }
+
+    /// <summary>Пара крон, чьи края стоят ближе всего друг к другу: соседние деревья на карте.</summary>
+    private static (Sim.Geometry.Rect Occupied, Sim.Geometry.Rect Free)? NearestCrownPair(Map map)
+    {
+        var crowns = new List<Sim.Geometry.Rect>();
+
+        foreach (var id in map.Rects.Keys)
+        {
+            if (map.ResolveObject(id) is Obstacle { Kind: ObstacleKind.Forest } crown)
+                crowns.AddRange(crown.Parts);
+        }
+
+        (Sim.Geometry.Rect, Sim.Geometry.Rect)? best = null;
+        var bestDistance = double.MaxValue;
+
+        for (int i = 0; i < crowns.Count; ++i)
+        {
+            for (int j = i + 1; j < crowns.Count; ++j)
+            {
+                var dx = Math.Max(0, Math.Max(crowns[i].Left - crowns[j].Right, crowns[j].Left - crowns[i].Right));
+                var dy = Math.Max(0, Math.Max(crowns[i].Top - crowns[j].Bottom, crowns[j].Top - crowns[i].Bottom));
+                var distance = Math.Sqrt(dx * dx + dy * dy);
+
+                if (distance >= bestDistance)
+                    continue;
+
+                bestDistance = distance;
+                best = (crowns[i], crowns[j]);
+            }
+        }
+
+        return best;
+    }
+
+    /// <summary>Проходимое место внутри кроны: кольцами от ствола наружу, первое подходящее.</summary>
+    private static Point SpotInCrown(Sim.Geometry.Rect crown, World world, TerrainGrid terrain)
+    {
+        var human = world.Settings.CellsSize(Human.SIZE_CELLS);
+
+        for (int ring = 1; ring <= 6; ++ring)
+        {
+            for (int i = 0; i < 16; ++i)
+            {
+                var angle = 2 * Math.PI * i / 16;
+                var point = crown.Center + new Point(
+                    Math.Cos(angle) * crown.Width / 2 * ring / 8.0,
+                    Math.Sin(angle) * crown.Height / 2 * ring / 8.0);
+
+                if (crown.Contains(point) && terrain.IsPassable(new Sim.Geometry.Rect(point, human)))
+                    return point;
+            }
+        }
+
+        return Point.INVALID;
+    }
+
+    /// <summary>
+    /// Насколько точка удалена от ствола: 0 — центр кроны (там ствол), 1 — её край.
+    /// −1, если точка не под кроной.
+    /// </summary>
+    private static double CrownRadiusShare(Map map, Point point)
+    {
+        foreach (var crown in FindCrowns(map, point))
+        {
+            var radius = crown.Width / 2;
+
+            if (radius > 0)
+                return (point - crown.Center).Length / radius;
+        }
+
+        return -1;
+    }
+
+    /// <summary>Кроны, накрывающие точку.</summary>
+    private static IEnumerable<Sim.Geometry.Rect> FindCrowns(Map map, Point point)
+    {
+        if (point.IsInvalid())
+            yield break;
+
+        foreach (var id in map.Rects.Keys)
+        {
+            if (map.ResolveObject(id) is not Obstacle { Kind: ObstacleKind.Forest } crown)
+                continue;
+
+            foreach (var part in crown.Parts)
+            {
+                if (part.Contains(point))
+                    yield return part;
+            }
+        }
     }
 
     /// <summary>Стоит ли точка под кроной дерева (крона проходима, ствол — нет).</summary>
