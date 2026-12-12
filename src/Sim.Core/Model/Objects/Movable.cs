@@ -216,10 +216,10 @@ internal abstract class Movable : SimObject
                 return;
             }
 
-            if (planned.Profile.Kind == PathProfileKind.Pending)
+            if (planned.Profile.Kind is PathProfileKind.Pending or PathProfileKind.None)
             {
-                // не успели в бюджет поиска — этот тик идём вбок, а маршрут попросим
-                // снова после паузы: просить каждый тик бессмысленно
+                // не успели в бюджет поиска (или поиск не дал ответа) — этот тик идём вбок,
+                // а маршрут попросим снова после паузы: просить каждый тик бессмысленно
                 PathCooldown = FAILED_PATH_COOLDOWN;
                 FallbackStep = SafeStep(pos, PlanTarget);
                 return;
@@ -236,6 +236,7 @@ internal abstract class Movable : SimObject
             }
 
             // других вариантов ответа без маршрута нет: остальное — только с путём
+            // (None и Pending разобраны выше, Failed — тоже)
         }
 
         if (PathCooldown > 0)

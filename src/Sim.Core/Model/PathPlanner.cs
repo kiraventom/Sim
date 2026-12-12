@@ -238,9 +238,9 @@ internal sealed class PathPlanner : IDisposable
                 }
                 catch (Exception)
                 {
-                    // упавший поиск не должен ронять поток мира: житель просто пойдёт
-                    // прямым шагом и попросит маршрут ещё раз
-                    profile = PathProfile.None;
+                    // упавший поиск не должен ронять поток мира и не должен выглядеть как
+                    // «цель недостижима»: житель пойдёт прямым шагом и попросит маршрут ещё раз
+                    profile = PathProfile.Pending;
                 }
 
                 _inFlight.TryRemove(request.ObjectId, out _);

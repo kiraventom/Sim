@@ -953,7 +953,7 @@ public static class Program
 
         for (var tick = 0; tick < 30000 && !restedUnderCrown; ++tick)
         {
-            world.Tick();
+            world.Tick(World.SECONDS_PER_TICK);
             restedUnderCrown = homeless.Activity == HumanActivity.Resting
                 && IsUnderCrown(map, map[homeless.Id].Pos);
         }
@@ -968,7 +968,7 @@ public static class Program
 
         for (var tick = 0; tick < 30000 && !sleptUnderCrown; ++tick)
         {
-            world.Tick();
+            world.Tick(World.SECONDS_PER_TICK);
             sleptUnderCrown = homeless.Activity == HumanActivity.Sleeping
                 && IsUnderCrown(map, map[homeless.Id].Pos);
         }
