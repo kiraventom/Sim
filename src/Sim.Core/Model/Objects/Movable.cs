@@ -90,6 +90,18 @@ internal abstract class Movable : SimObject
     public double Speed { get; protected init; }
 
     /// <summary>
+    /// Во сколько раз текущий тик длиннее обычного (1/60 с).
+    ///
+    /// Мир на высоком темпе продвигается не числом тиков, а длиной шага
+    /// (см. <see cref="World.DeltaSeconds"/>), поэтому всё, что было «за тик» —
+    /// шаг, снос течением, допуски «сдвинулся/приблизился», — умножается на это число.
+    /// </summary>
+    private double _stepScale = 1.0;
+
+    /// <summary>Длина шага за текущий тик: скорость (клетки за 1/60 с) × масштаб тика.</summary>
+    private double StepLength => Speed * _stepScale;
+
+    /// <summary>
     /// Сдвинулся ли объект в прошлом тике. Нужно потребностям: усталость копится,
     /// только пока житель идёт, а не пока он стоит на водопое или отдыхает.
     /// </summary>
@@ -97,13 +109,19 @@ internal abstract class Movable : SimObject
 
     public Path Path => Profile.Path;
 
-    public Point GetMoveOffset(Point pos)
+    public Point GetMoveOffset(Point pos, double seconds)
     {
         FallbackStep = Point.ZERO;
+
+        _stepScale = seconds > 0 ? seconds / World.SECONDS_PER_TICK : 1.0;
 
         UpdateProfile(pos);
 
         var offset = Path is null ? FallbackStep : StepAlongPath(pos);
+
+        // Длинный шаг режем по местности: проверять только конец нельзя —
+        // на ×256 один шаг — это десятки клеток и стена между ними.
+        offset = ClipStep(pos, offset);
 
         IsMoving = !offset.IsZero();
 
@@ -118,12 +136,14 @@ internal abstract class Movable : SimObject
     /// <summary>Шаг по текущему маршруту, с обходом, если отрезок плана больше не годится.</summary>
     private Point StepAlongPath(Point pos)
     {
-        var target = Path.TargetPoint;
+        // на высоком темпе шаг длиннее расстояния между узлами — целимся в самый далёкий
+        // узел в пределах шага, иначе житель «ползёт по узлам» и идёт медленнее номинала
+        var target = Path.AimPoint(pos, StepLength);
 
         if (WentNowhere(pos, target))
             return Point.ZERO;
 
-        var step = MovementPlanner.Step(Terrain, pos, target, Speed);
+        var step = MovementPlanner.Step(Terrain, pos, target, StepLength, _stepScale);
 
         if (CanWalk(pos, pos + step))
         {
@@ -196,10 +216,10 @@ internal abstract class Movable : SimObject
                 return;
             }
 
-            if (planned.Profile.Kind == PathProfileKind.Pending)
+            if (planned.Profile.Kind is PathProfileKind.Pending or PathProfileKind.None)
             {
-                // не успели в бюджет поиска — этот тик идём вбок, а маршрут попросим
-                // снова после паузы: просить каждый тик бессмысленно
+                // не успели в бюджет поиска (или поиск не дал ответа) — этот тик идём вбок,
+                // а маршрут попросим снова после паузы: просить каждый тик бессмысленно
                 PathCooldown = FAILED_PATH_COOLDOWN;
                 FallbackStep = SafeStep(pos, PlanTarget);
                 return;
@@ -216,6 +236,7 @@ internal abstract class Movable : SimObject
             }
 
             // других вариантов ответа без маршрута нет: остальное — только с путём
+            // (None и Pending разобраны выше, Failed — тоже)
         }
 
         if (PathCooldown > 0)
@@ -246,7 +267,24 @@ internal abstract class Movable : SimObject
         // во что входить нельзя (стоять нельзя, это и выглядело как «залипание»)
         RequestedTarget = planningTarget;
         RequestedGoal = target;
-        Planner.TryRequest(Id, pos, planningTarget, Speed);
+
+        // На высоком темпе маршруты не строятся: прогулка в мире занимает секунды мира,
+        // а тик — уже секунды сам по себе, то есть маршрут устаревает быстрее, чем строится
+        // (замерено на ×256: 8–9 тыс. заявок/с, из них в работу уходят десятки).
+        if (!Planner.Enabled)
+        {
+            PathCooldown = NO_PATH_COOLDOWN;
+            FallbackStep = SafeStep(pos, target);
+
+            // идти некуда вовсе — не держимся за эту цель, новую выбираем сразу:
+            // на высоком темпе «пауза» в 30 тиков — это полминуты мира стоя
+            if (FallbackStep.IsZero())
+                PathCooldown = 0;
+
+            return;
+        }
+
+        Planner.TryRequest(Id, pos, planningTarget, StepLength);
         FallbackStep = SafeStep(pos, target);
     }
 
@@ -289,15 +327,97 @@ internal abstract class Movable : SimObject
         if (target.IsInvalid())
             return Point.ZERO;
 
-        var offset = MovementPlanner.GetDirectOffset(pos, target, Speed);
+        var offset = MovementPlanner.GetDirectOffset(pos, target, StepLength);
         var length = offset.Length;
 
         if (length <= 0)
             return Point.ZERO;
 
-        if (CanStep(pos, pos + offset))
-            return offset;
+        // Обычный темп: шаг короче клетки, проверять конец шага достаточно — как было.
+        if (_stepScale <= 1.5)
+        {
+            if (CanStep(pos, pos + offset))
+                return offset;
 
+            return ChooseSidestep(pos, offset, length);
+        }
+
+        // Высокий темп: шаг — десятки клеток, и «свободное направление на всю длину»
+        // в лесу, у домов и у края карты почти не находится: житель просто вставал
+        // (поймано на телефоне на ×256 — все стоят с задачей «гуляет» и без маршрута).
+        // Поэтому направление выбираем на короткой пробе, а идём на полную длину,
+        // обрезая её по местности: сначала «куда вообще можно», потом «как далеко».
+        return WalkClipped(pos, offset, length);
+    }
+
+    /// <summary>
+    /// Шаг при высоком темпе: каждый кандидат режется по местности, и берётся лучший из
+    /// частичных.
+    ///
+    /// Зачем так: на ×256 шаг — это ~18 клеток, и «свободное направление на всю длину»
+    /// в лесу, у домов и у края карты почти не находится. Старое правило требовало именно
+    /// полной длины — и все жители вставали (поймано на телефоне, лечится этим).
+    /// Пробовать направления «на коротком отрезке» тоже не годится: отрезок может быть
+    /// свободен, а полная длина в том же направлении упирается в стену — тогда шаг
+    /// обрезается в ноль. Поэтому режем сразу полную длину.
+    /// </summary>
+    private Point WalkClipped(Point pos, Point offset, double length)
+    {
+        var best = ClipStep(pos, offset);
+        var bestScore = LongStepScore(best, length, offset);
+        var bestSide = 0;
+
+        var angle = Math.Atan2(offset.Y, offset.X);
+        var turn = 2 * Math.PI / SIDESTEP_DIRECTIONS;
+
+        // Ближние повороты важнее дальних (штраф за номер шага): житель обходит
+        // препятствие, а не разворачивается назад
+        for (int step = 1; step <= SIDESTEP_DIRECTIONS / 2; ++step)
+        {
+            for (int index = 0; index < SIDESTEP_SIGNS.Length; ++index)
+            {
+                var sign = SignFor(index);
+                var candidate = new Point(Math.Cos(angle + sign * step * turn), Math.Sin(angle + sign * step * turn)) * length;
+                var clipped = ClipStep(pos, candidate);
+                var score = LongStepScore(clipped, length, offset) - step * 1e-6;
+
+                if (score <= bestScore)
+                    continue;
+
+                bestScore = score;
+                best = clipped;
+                bestSide = sign < 0 ? -1 : 1;
+            }
+        }
+
+        if (best.IsZero())
+            return Point.ZERO;
+
+        SidestepSide = bestSide;
+        return best;
+    }
+
+    /// <summary>
+    /// Насколько хорош шаг на высоком темпе: сколько удалось пройти и насколько это
+    /// продолжает нужное направление. Первое важнее: лучше немного вбок, чем стоять.
+    /// </summary>
+    private static double LongStepScore(Point step, double length, Point wanted)
+    {
+        if (step.IsZero())
+            return double.NegativeInfinity;
+
+        var progressed = step.Length / length;
+
+        // продолжение нужного направления взвешено длиной шага: длинный шаг «почти
+        // туда» лучше короткого «ровно туда» — иначе житель топчется у стены
+        var momentum = (step.X * wanted.X + step.Y * wanted.Y) / (length * length);
+
+        return progressed + momentum;
+    }
+
+    /// <summary>Шаг вбок на обычном темпе: кандидаты проверяются целиком, как было раньше.</summary>
+    private Point ChooseSidestep(Point pos, Point offset, double length)
+    {
         var angle = Math.Atan2(offset.Y, offset.X);
         var turn = 2 * Math.PI / SIDESTEP_DIRECTIONS;
 
@@ -371,6 +491,54 @@ internal abstract class Movable : SimObject
     private bool CanStep(Point from, Point to) => CanWalk(from, to) && Terrain.DriftAt(to).IsZero();
 
     /// <summary>
+    /// Сколько тиков житель идёт без маршрута, прежде чем снова спросить план.
+    /// Нужно только когда маршруты на этом темпе отключены (см. <see cref="PathPlanner.Enabled"/>):
+    /// каждый тик заново выбирать цель прогулки — это дорогая случайная выборка по карте.
+    /// </summary>
+    private const int NO_PATH_COOLDOWN = 3;
+
+    /// <summary>
+    /// Урезать шаг до безопасной длины: идём по отрезку с шагом сетки местности и
+    /// останавливаемся перед первой непроходимой точкой.
+    ///
+    /// Зачем: <see cref="Map.TryMove"/> проверяет только конечный прямоугольник, а на высоком
+    /// темпе один шаг — десятки клеток (на ×256 это ~13, на ×1024 — сотни). Без такой
+    /// проверки житель перескакивал бы стену дома целиком.
+    /// </summary>
+    private Point ClipStep(Point pos, Point offset)
+    {
+        var length = offset.Length;
+
+        if (length <= 0)
+            return offset;
+
+        // Уже стоим в непроходимом (бывает у берега или после переноса) — не запираем
+        // себя совсем: выйти важнее, чем не войти, поэтому шаг пускаем как раньше
+        if (!Terrain.IsPassable(pos))
+            return offset;
+
+        var cell = Terrain.CellSize;
+        var samples = cell > 0 ? (int)Math.Ceiling(length / cell) : 1;
+
+        if (samples <= 1)
+            return Terrain.IsPassable(pos + offset) ? offset : Point.ZERO;
+
+        var last = pos;
+
+        for (int i = 1; i <= samples; ++i)
+        {
+            var point = pos + offset * (i / (double)samples);
+
+            if (!Terrain.IsPassable(point))
+                return last - pos;
+
+            last = point;
+        }
+
+        return offset;
+    }
+
+    /// <summary>
     /// Проверка «стоим на месте»: если к текущему узлу не приближаемся (снос смывает,
     /// упёрлись, ждём бюджет), план пересобираем — стоять навсегда житель не должен.
     /// </summary>
@@ -388,8 +556,8 @@ internal abstract class Movable : SimObject
             return false;
         }
 
-        StillTicks = CMP.Equals(pos, LastPosition!.Value, Speed * 0.02) ? StillTicks + 1 : 0;
-        NoApproachTicks = distance < LastTargetDistance - Speed * 0.1 ? 0 : NoApproachTicks + 1;
+        StillTicks = CMP.Equals(pos, LastPosition!.Value, StepLength * 0.02) ? StillTicks + 1 : 0;
+        NoApproachTicks = distance < LastTargetDistance - StepLength * 0.1 ? 0 : NoApproachTicks + 1;
 
         LastTargetDistance = distance;
         LastPosition = pos;

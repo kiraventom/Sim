@@ -76,13 +76,13 @@ internal static class Bench
         var tickWatch = new Stopwatch();
 
         for (int i = 0; i < 50; ++i)
-            world.Tick();
+            world.Tick(World.SECONDS_PER_TICK);
 
         for (int i = 0; i < 3000; ++i)
         {
             var gcBefore = GC.CollectionCount(2);
             tickWatch.Restart();
-            world.Tick();
+            world.Tick(World.SECONDS_PER_TICK);
             tickWatch.Stop();
             tickTimes.Add(tickWatch.Elapsed.TotalMilliseconds);
             tickGc.Add(GC.CollectionCount(2) - gcBefore);
@@ -297,8 +297,13 @@ internal static class Bench
 
         Console.WriteLine($"мир: {settings.HumansCount} жителей, {settings.ObstaclesCount} препятствий, {settings.MapWidth}×{settings.MapHeight}, темп ×{speed:0.##}");
         Console.WriteLine($"такт: {string.Join(" ", rates.Select(rate => rate.ToString()))}");
+
+        // Номинал — не 60·темп: выше потолка частоты тиков темп добирается шагом мира
+        // (см. WorldHost.TICK_CEILING), и частота перестаёт расти.
+        var tickRate = Math.Min(World.TICKS_PER_SECOND * speed, Sim.Host.WorldHost.TICK_CEILING);
+
         Console.WriteLine($"тиков/с: медиана {sorted[sorted.Length / 2]:0}, минимум {sorted[0]}, максимум {sorted[^1]},"
-                          + $" среднее {rates.Average():0.0} (номинал {World.TICKS_PER_SECOND * speed:0})");
+                          + $" среднее {rates.Average():0.0} (номинал {tickRate:0}, шаг мира {worldHost.DeltaSeconds:0.###} с/тик)");
         Console.WriteLine(worldHost.GetWorldInfo().Replace(Environment.NewLine, " | "));
 
         host.StopAsync().GetAwaiter().GetResult();

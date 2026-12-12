@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Threading;
 using Sim.Geometry;
 
@@ -60,6 +61,13 @@ internal sealed class PathPlanner : IDisposable
     private readonly CancellationTokenSource _cancellation = new();
     private readonly Thread _thread;
 
+    // --- счётчики работы потока поиска (см. TakeRates) -----------------------
+    private long _requested;
+    private long _enqueued;
+    private long _searches;
+    private long _searchMicroseconds;
+    private long _ratesStamp = Stopwatch.GetTimestamp();
+
     public PathPlanner(PathProfiler profiler, PathFinder finder)
     {
         _profiler = profiler;
@@ -87,16 +95,74 @@ internal sealed class PathPlanner : IDisposable
     public int PendingCount => _inFlight.Count;
 
     /// <summary>
+    /// Строятся ли маршруты вообще.
+    ///
+    /// На высоком темпе мира прогулка длится секунды мира, а тик — уже секунды сам по себе:
+    /// маршрут устаревает быстрее, чем строится, а заявки при этом растут вместе со скоростью
+    /// мира (замерено на ×256: 8–9 тыс. заявок/с при 33 поисках/с и загрузке 63 %). Поэтому
+    /// выше порога жители идут прямым/боковым шагом — это и есть тот же A*, только на один шаг.
+    /// </summary>
+    public volatile bool Enabled = true;
+
+    /// <summary>
+    /// Работа потока поиска за время с прошлого вызова: заявки, поиски, их суммарное время
+    /// и загрузка (сколько процентов одного ядра съел поиск).
+    ///
+    /// Зачем: на высоких темпах мира спрос на маршруты растёт вместе со скоростью
+    /// (каждая прогулка в мире требует нового маршрута), а поток поиска один. Без этих
+    /// чисел с устройства не понять, что мир упирается не в тик, а в планирование.
+    /// Зовёт только поток мира, раз в секунду (см. <see cref="Sim.Host.WorldHost"/>).
+    /// </summary>
+    public Rates TakeRates()
+    {
+        var now = Stopwatch.GetTimestamp();
+        var seconds = Math.Max(0.001, (now - _ratesStamp) / (double)Stopwatch.Frequency);
+        _ratesStamp = now;
+
+        var requested = Interlocked.Exchange(ref _requested, 0);
+        var enqueued = Interlocked.Exchange(ref _enqueued, 0);
+        var searches = Interlocked.Exchange(ref _searches, 0);
+        var microseconds = Interlocked.Exchange(ref _searchMicroseconds, 0);
+
+        // 1 с = 1 000 000 мкс — это 100 % одного ядра, отсюда деление на 10 000
+        return new Rates(
+            requested / seconds,
+            enqueued / seconds,
+            searches / seconds,
+            microseconds / seconds / 10_000.0,
+            _inFlight.Count,
+            _queue.Count,
+            searches > 0 ? microseconds / (double)searches / 1000.0 : 0);
+    }
+
+    /// <summary>Сколько работы сделал поток поиска за секунду (см. <see cref="TakeRates"/>).</summary>
+    public readonly record struct Rates(
+        double RequestsPerSecond,
+        double EnqueuedPerSecond,
+        double SearchesPerSecond,
+        double LoadPercent,
+        int InFlight,
+        int Queued,
+        double AverageSearchMilliseconds);
+
+    /// <summary>
     /// Попросить маршрут. Возвращает false, если для этого жителя поиск уже идёт —
     /// тогда второй запрос не нужен.
     /// </summary>
     public bool TryRequest(int objectId, Point from, Point to, double speed)
     {
+        if (!Enabled)
+            return false;
+
         if (from.IsInvalid() || to.IsInvalid())
             return false;
 
+        Interlocked.Increment(ref _requested);
+
         if (!_inFlight.TryAdd(objectId, 0))
             return false;
+
+        Interlocked.Increment(ref _enqueued);
 
         _queue.Enqueue(new Request(objectId, from, to, speed));
         _signal.Release();
@@ -162,13 +228,19 @@ internal sealed class PathPlanner : IDisposable
                     // Свои пределы (SearchBudgetMilliseconds на поиск) остаются, чтобы
                     // совсем плохой случай не занял его на секунды
                     _profiler.BeginUnlimitedTick();
+                    var searchStarted = Stopwatch.GetTimestamp();
                     profile = _profiler.Plan(request.From, request.To, request.Speed);
+
+                    // цена поиска — для панели и разбора скорости (см. TakeRates)
+                    Interlocked.Add(ref _searchMicroseconds,
+                        (Stopwatch.GetTimestamp() - searchStarted) * 1_000_000 / Stopwatch.Frequency);
+                    Interlocked.Increment(ref _searches);
                 }
                 catch (Exception)
                 {
-                    // упавший поиск не должен ронять поток мира: житель просто пойдёт
-                    // прямым шагом и попросит маршрут ещё раз
-                    profile = PathProfile.None;
+                    // упавший поиск не должен ронять поток мира и не должен выглядеть как
+                    // «цель недостижима»: житель пойдёт прямым шагом и попросит маршрут ещё раз
+                    profile = PathProfile.Pending;
                 }
 
                 _inFlight.TryRemove(request.ObjectId, out _);

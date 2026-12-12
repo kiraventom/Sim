@@ -76,7 +76,8 @@ public static class Program
         if (args.Contains("--stuck"))
             return Stuck.Run(
                 SeedValue(args), IntOption(args, "--humans", 20),
-                IntOption(args, "--obstacles", 160), IntOption(args, "--seconds", 30));
+                IntOption(args, "--obstacles", 160), IntOption(args, "--seconds", 30),
+                DoubleOption(args, "--dt", 0));
 
         var outPath = args.FirstOrDefault(a => !a.StartsWith("--")) ?? "/tmp/sim-ui.png";
 
@@ -137,6 +138,18 @@ public static class Program
                 System.Globalization.CultureInfo.InvariantCulture, out var speed)
                 ? speed
                 : 1;
+    }
+
+    /// <summary>Дробный аргумент вида <c>--name=N</c> (через точку); иначе — значение по умолчанию.</summary>
+    private static double DoubleOption(string[] args, string name, double fallback)
+    {
+        var option = args.FirstOrDefault(a => a.StartsWith(name + "="));
+
+        return option is not null
+            && double.TryParse(option[(name.Length + 1)..], System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var value)
+                ? value
+                : fallback;
     }
 
     /// <summary>Числовой аргумент вида <c>--name=N</c>; иначе — значение по умолчанию.</summary>
@@ -843,7 +856,7 @@ public static class Program
 
         for (var tick = 0; tick < 5000 && !resting; ++tick)
         {
-            world.Tick();
+            world.Tick(World.SECONDS_PER_TICK);
             resting = human.Activity == HumanActivity.Resting;
         }
 
@@ -852,7 +865,7 @@ public static class Program
         var fatigueAtRest = human.Fatigue;
 
         for (var tick = 0; tick < 600; ++tick)
-            world.Tick();
+            world.Tick(World.SECONDS_PER_TICK);
 
         Check(human.Fatigue < fatigueAtRest, $"на отдыхе усталость падает: {fatigueAtRest:0.000} → {human.Fatigue:0.000}");
 
@@ -872,7 +885,7 @@ public static class Program
 
         for (var tick = 0; tick < 8000; ++tick)
         {
-            world.Tick();
+            world.Tick(World.SECONDS_PER_TICK);
 
             var title = human.CurrentTaskTitle;
             wentToWater |= title is "пьёт воду" or "идёт к воде";
@@ -897,7 +910,7 @@ public static class Program
 
         for (var tick = 0; tick < 5000 && !asleep; ++tick)
         {
-            world.Tick();
+            world.Tick(World.SECONDS_PER_TICK);
             asleep = human.Activity == HumanActivity.Sleeping;
         }
 
@@ -908,7 +921,7 @@ public static class Program
         var fatigueBefore = human.Fatigue;
 
         for (var tick = 0; tick < 600; ++tick)
-            world.Tick();
+            world.Tick(World.SECONDS_PER_TICK);
 
         Check(Math.Abs(human.Thirst - thirstBefore) < 1e-9,
             $"во сне жажда не растёт: {thirstBefore:0.000} → {human.Thirst:0.000}");
@@ -940,7 +953,7 @@ public static class Program
 
         for (var tick = 0; tick < 30000 && !restedUnderCrown; ++tick)
         {
-            world.Tick();
+            world.Tick(World.SECONDS_PER_TICK);
             restedUnderCrown = homeless.Activity == HumanActivity.Resting
                 && IsUnderCrown(map, map[homeless.Id].Pos);
         }
@@ -955,7 +968,7 @@ public static class Program
 
         for (var tick = 0; tick < 30000 && !sleptUnderCrown; ++tick)
         {
-            world.Tick();
+            world.Tick(World.SECONDS_PER_TICK);
             sleptUnderCrown = homeless.Activity == HumanActivity.Sleeping
                 && IsUnderCrown(map, map[homeless.Id].Pos);
         }

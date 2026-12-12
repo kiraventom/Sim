@@ -83,8 +83,17 @@ internal sealed class Needs
     /// <summary>
     /// Случилось ли прерывание за <paramref name="seconds"/> секунд при такой потребности.
     /// </summary>
-    public static bool Roll(double need, double seconds) =>
-        need > 0 && RND.Double() < InterruptChance(need) * seconds;
+    public static bool Roll(double need, double seconds)
+    {
+        if (need <= 0 || seconds <= 0)
+            return false;
+
+        // «Вероятность за секунду» → «вероятность за этот тик». Множитель p·dt верен только
+        // для маленьких шагов: на ×1024 тик — это 4.27 с мира, и p·dt = 0.85 вместо честных
+        // 61 % (p = 0.2). Точная формула — 1 − (1−p)^dt; при dt = 1/60 она даёт ту же p·dt
+        // с точностью до 1e-6, поэтому на ×1 ничего не меняется.
+        return RND.Double() < 1 - Math.Pow(1 - InterruptChance(need), seconds);
+    }
 
     /// <summary>Тестовый крючок: сразу поставить потребности (нужно --probe).</summary>
     internal void Set(double thirst, double fatigue)

@@ -10,7 +10,15 @@ namespace Sim.Model;
 /// <summary>Чем закончилось планирование маршрута.</summary>
 internal enum PathProfileKind
 {
-    /// <summary>Маршрута нет: цель недостижима.</summary>
+    /// <summary>
+    /// Маршрута ещё нет. Это НЕ «цель недостижима»: так помечено внутреннее состояние
+    /// («плана пока нет») и ответ «поиск ничего не дал» — по нему житель просто просит
+    /// маршрут заново. Раньше это состояние было склеено с <see cref="Failed"/>, и любой
+    /// «плана нет» бросал задачу (житель у воды терял <c>DrinkTask</c>).
+    /// </summary>
+    None,
+
+    /// <summary>Маршрута нет: цель недостижима (поиск достроился и пути не нашёл).</summary>
     Failed,
 
     /// <summary>На этот тик исчерпан бюджет построений — попробуем на следующем.</summary>
@@ -29,7 +37,8 @@ internal enum PathProfileKind
 /// <summary>Готовый план движения: маршрут и то, как он выбран.</summary>
 internal sealed class PathProfile(PathProfileKind kind, Path path)
 {
-    public static PathProfile None { get; } = new(PathProfileKind.Failed, null);
+    public static PathProfile None { get; } = new(PathProfileKind.None, null);
+    public static PathProfile Failed { get; } = new(PathProfileKind.Failed, null);
     public static PathProfile Pending { get; } = new(PathProfileKind.Pending, null);
 
     public PathProfileKind Kind { get; } = kind;
@@ -186,7 +195,7 @@ internal sealed class PathProfiler(ILoggerFactory loggerFactory, PathFinder find
         // поиск не уложился в бюджет времени — это не «цель недостижима»,
         // а «не успели»: повторим позже (см. LastPlanAborted), задачу не бросаем
         if (!aborted)
-            return PathProfile.None;
+            return PathProfile.Failed;
 
         LastPlanAborted = true;
         return PathProfile.Pending;
