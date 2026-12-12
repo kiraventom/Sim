@@ -83,13 +83,9 @@ internal class WanderTask(World world, Map map) : HumanTask(world, map)
 /// </summary>
 internal class RestTask(World world, Map map) : HumanTask(world, map)
 {
-    /// <summary>
-    /// Сколько уже отдохнул — В СЕКУНДАХ.
-    ///
-    /// Было в тиках (`_rested` против `REST_SECONDS · 60`), а это ломается, как только шаг
-    /// мира перестаёт быть 1/60: на ×256 отдых в 30 минут кончился бы за 8 тиков.
-    /// </summary>
-    private double _rested;
+    /// <summary>Текущий слой усталости ниже этого — считаем, что отдохнул (чтобы не ловить ноль вечно).</summary>
+    private const double DONE_CURRENT = 0.005;
+
     private bool _atHome;
     private bool _underCrown;
     private bool _resting;
@@ -161,10 +157,14 @@ internal class RestTask(World world, Map map) : HumanTask(world, map)
 
         human.Rest(World.DeltaSeconds);
 
-        _rested += World.DeltaSeconds;
-
-        if (_rested < Needs.REST_SECONDS)
+        // отдыхаем не «положенные полчаса», а пока есть что снимать: текущий слой усталости
+        // дошёл до нуля — значит отдохнул. Фиксированный слой отдыхом не снимается вообще,
+        // поэтому дольше сидеть незачем.
+        if (human.FatigueCurrent > DONE_CURRENT)
             return false;
+
+        // вернулся к делам: чего не доснял — теперь фиксированное, до следующего сна
+        human.FixFatigue();
 
         if (!human.IsOutside)
             human.Leave();
@@ -238,6 +238,9 @@ internal class SleepTask(World world, Map map) : HumanTask(world, map)
         if (!_asleep)
             return false;
 
+        // засыпание: накопленное за день становится фиксированным, и сон снимает его половину
+        human.BeginSleep();
+
         human.Sleep(World.DeltaSeconds);
 
         _slept += World.DeltaSeconds;
@@ -246,6 +249,8 @@ internal class SleepTask(World world, Map map) : HumanTask(world, map)
             return false;
 
         // проснулся — выходим из дома: дальше день, прогулки и вода
+        human.WakeUp();
+
         if (!human.IsOutside)
             human.Leave();
 
@@ -293,7 +298,10 @@ internal class DrinkTask(World world, Map map) : HumanTask(world, map)
             return pos;
         }
 
-        _atWater = CMP.Equals(pos, water);
+        // «у воды» — это стоять в воде, а не попасть пиксель в пиксель в центр клетки:
+        // к точке на краю мелководья житель подходил на полшага и не мог встать ровно,
+        // поэтому водопой не начинался вовсе, а задача висела вечно
+        _atWater = World.Terrain.IsWet(pos);
 
         return water;
     }
@@ -402,6 +410,11 @@ internal class Plan
     /// <summary>Выбрасывает текущую (недостижимую) задачу из плана.</summary>
     public void DropTask(Human human)
     {
+        // отдых брошен (место недостижимо) — житель снова при делах, значит накопленное
+        // фиксируется: иначе бросок задачи был бы бесплатным сбросом усталости
+        if (Current is RestTask)
+            human.FixFatigue();
+
         if (_urgent.Count > 0)
             _urgent.RemoveAt(_urgent.Count - 1);
         else if (_day.Count > 0)
@@ -496,8 +509,14 @@ internal class Human : Movable
     /// <summary>Жажда: 0 — не хочет пить, 1 — предел. Для панели и тестов.</summary>
     public double Thirst => Vitals.Thirst;
 
-    /// <summary>Усталость: 0 — отдохнул, 1 — предел.</summary>
+    /// <summary>Усталость: 0 — отдохнул, 1 — предел. Сумма текущего и фиксированного слоёв.</summary>
     public double Fatigue => Vitals.Fatigue;
+
+    /// <summary>Фиксированная часть усталости: отдыхом не снимается, только сном.</summary>
+    public double FatigueFixed => Vitals.FatigueFixed;
+
+    /// <summary>Текущая часть усталости — её и снимает отдых.</summary>
+    public double FatigueCurrent => Vitals.FatigueCurrent;
 
     /// <summary>Чем занят: гуляет, отдыхает, пьёт или спит.</summary>
     public HumanActivity Activity => Plan.CurrentActivity;
@@ -545,8 +564,26 @@ internal class Human : Movable
     /// </summary>
     internal void UpdateState(double seconds)
     {
-        Vitals.Grow(seconds, IsMoving, Plan.CurrentActivity == HumanActivity.Sleeping);
+        Vitals.Grow(seconds, Plan.CurrentActivity == HumanActivity.Sleeping);
+        SipOnTheWay(seconds);
         Interrupt(seconds);
+    }
+
+    /// <summary>
+    /// Житель оказался в воде по другому делу — переходит реку или бредёт по кромке озера:
+    /// пьёт попутно. Освежает, но не до конца: ниже <see cref="Needs.WADE_THIRST_FLOOR"/>
+    /// жажда так не падает, совсем напиться можно только на водопое.
+    ///
+    /// Отдельная задача «пойти к воде» для этого не нужна: вода сама попадается по пути,
+    /// и раньше житель из неё выходил таким же жаждущим, каким зашёл.
+    /// </summary>
+    private void SipOnTheWay(double seconds)
+    {
+        if (Plan.CurrentActivity == HumanActivity.Drinking)
+            return;
+
+        if (Terrain.IsWet(Plan.Map[Id].Pos))
+            Vitals.Sip(seconds);
     }
 
     /// <summary>
@@ -586,14 +623,30 @@ internal class Human : Movable
     /// <summary>Пить (зовёт <see cref="DrinkTask"/>, пока житель стоит у воды).</summary>
     internal void Drink(double seconds) => Vitals.Drink(seconds);
 
-    /// <summary>Отдыхать (зовёт <see cref="RestTask"/>).</summary>
+    /// <summary>Пройти <paramref name="meters"/> метров — столько усталости и накопится (см. <see cref="Needs.Walk"/>).</summary>
+    internal void Walked(double meters) => Vitals.Walk(meters, Vitals.Thirst);
+
+    /// <summary>Отдыхать: снимает ТЕКУЩИЙ слой усталости (зовёт <see cref="RestTask"/>).</summary>
     internal void Rest(double seconds) => Vitals.Rest(seconds);
 
-    /// <summary>Спать (зовёт <see cref="SleepTask"/>).</summary>
+    /// <summary>Вернулся к делам: неснятая усталость становится фиксированной (зовёт <see cref="RestTask"/>).</summary>
+    internal void FixFatigue() => Vitals.Fix();
+
+    /// <summary>Заснуть: накопленное фиксируется, сон снимает половину (зовёт <see cref="SleepTask"/>).</summary>
+    internal void BeginSleep() => Vitals.BeginSleep();
+
+    /// <summary>Спать (зовёт <see cref="SleepTask"/>): доля фиксированного слоя уходит по часам.</summary>
     internal void Sleep(double seconds) => Vitals.Sleep(seconds);
 
-    /// <summary>Тестовый крючок: сразу поставить потребности (нужно --probe).</summary>
+    /// <summary>Проснуться (зовёт <see cref="SleepTask"/>).</summary>
+    internal void WakeUp() => Vitals.WakeUp();
+
+    /// <summary>Тестовый крючок: сразу поставить жажду и текущую усталость (нужно --probe).</summary>
     internal void SetNeeds(double thirst, double fatigue) => Vitals.Set(thirst, fatigue);
+
+    /// <summary>Тестовый крючок: поставить жажду и оба слоя усталости (нужно --probe).</summary>
+    internal void SetLayers(double thirst, double fixedFatigue, double currentFatigue) =>
+        Vitals.SetLayers(thirst, fixedFatigue, currentFatigue);
 
     public bool AssignHouse(House house, bool force = false)
     {

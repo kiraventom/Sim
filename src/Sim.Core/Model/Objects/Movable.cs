@@ -44,7 +44,7 @@ internal abstract class Movable : SimObject
     /// <summary>Всё остальное ищет отдельный поток — A* в тик не влезает.</summary>
     private PathPlanner Planner { get; }
 
-    private TerrainGrid Terrain { get; }
+    protected TerrainGrid Terrain { get; }
 
     /// <summary>Текущий план движения. Пустой, пока бюджет поиска на тик не дал его построить.</summary>
     private PathProfile Profile { get; set; } = PathProfile.None;

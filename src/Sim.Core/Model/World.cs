@@ -101,7 +101,14 @@ internal class World
                 var pos = Map[movable.Id].Pos;
                 var moveOffset = movable.GetMoveOffset(pos, seconds);
                 if (Map.TryMove(movable.Id, moveOffset))
+                {
+                    // усталость копится за пройденные метры, а не за время: стоя житель
+                    // не устаёт, а шаг в стену усталости не даёт
+                    if (movable is Human walked)
+                        walked.Walked(Settings.MetersOf(moveOffset.Length));
+
                     continue;
+                }
 
                 // обычное дело: шаг упёрся в стену. Путь пересоберётся от текущей точки.
                 Logger.LogDebug("Move of {Id} was blocked, path will be rebuilt", obj.Id);

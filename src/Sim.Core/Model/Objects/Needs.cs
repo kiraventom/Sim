@@ -4,29 +4,34 @@ using Sim.Utils;
 namespace Sim.Model.Objects;
 
 /// <summary>
-/// Потребности жителя: жажда и усталость. Обе — от 0 (потребности нет) до 1 (предел),
-/// и обе копятся в мировом времени (1 тик = 1/60 с мира, см. <see cref="World"/>).
+/// Потребности жителя: жажда и усталость. Обе — от 0 (потребности нет) до 1 (предел).
 ///
-/// * <b>Жажда</b> растёт всегда, за 6 часов от нуля до предела. Чем она выше, тем выше
-///   шанс бросить текущее дело и пойти к воде (см. <see cref="Human"/>); у воды жажда
-///   линейно падает до нуля за 30 секунд. Во сне жажда не растёт: иначе каждую ночь
-///   кончалась бы обязательным походом на водопой, а сон — прерыванием.
-/// * <b>Усталость</b> копится только пока житель идёт (стоя он отдыхает), тоже за 6 часов.
-///   Высокая жажда ускоряет её накопление: пить хочется — идёшь тяжелее. Восстанавливается
-///   отдыхом (30 минут) и сном (8 часов).
+/// * <b>Жажда</b> растёт в мировом времени, за 6 часов от нуля до предела, и не растёт во сне
+///   (иначе каждую ночь кончалась бы обязательным походом на водопой). Чем она выше, тем выше
+///   шанс бросить текущее дело и пойти к воде (см. <see cref="Human"/>); у воды жажда линейно
+///   падает до нуля за 30 секунд. Если житель оказывается в воде по другому делу (переход реки,
+///   кромка озера), он пьёт попутно — но только до <see cref="WADE_THIRST_FLOOR"/>: совсем
+///   напиться можно лишь на настоящем водопое.
 ///
-/// Шанс «прерви план» подобран по этим числам, а не на глаз: при кубической или
-/// квадратичной кривой житель шёл бы к воде уже на 40–50 % жажды, то есть почти сразу
-/// после предыдущего водопоя. Восьмая степень держит его на прогулке до 80–90 % —
-/// за сутки выходит 4–5 водопоев, как и должно быть при полном цикле за 6 часов.
+/// * <b>Усталость</b> — ДВА СЛОЯ, потому что отдых не отменяет уже сделанного за день:
+///   - текущий (<see cref="FatigueCurrent"/>) копится за пройденные МЕТРЫ (1.7 % за 500 м,
+///     жажда ускоряет до ×3) и снимается отдыхом — весь слой за 30 минут;
+///   - фиксированный (<see cref="FatigueFixed"/>) — то, что житель уже «заработал»: он поднимается
+///     до текущего уровня в момент, когда житель возвращается к делам (отдых кончился, начался
+///     сон), и отдыхом больше не снимается вовсе. До следующего сна это пол.
+///   Полный сон снимает половину фиксированного слоя, короткий — меньше, длиннее 8 часов — не больше.
+///   Поэтому житель, который за день ни разу не отдыхал, к утру не восстановится, а тот, кто
+///   отдыхает регулярно, держит баланс.
+///
+/// Шанс «прерви план» подобран по этим числам, а не на глаз: при кубической или квадратичной
+/// кривой житель шёл бы к воде уже на 40–50 % жажды, то есть почти сразу после предыдущего водопоя.
+/// Восьмая степень держит его на прогулке до 80–90 % — за бодрый день выходит ~5 водопоев
+/// (замерено: 5.6 за 16 бодрых часов), как и должно быть при полном цикле за 6 часов.
 /// </summary>
 internal sealed class Needs
 {
     /// <summary>За сколько секунд мира жажда доходит от нуля до предела.</summary>
     public const double THIRST_FULL_SECONDS = 6 * 3600;
-
-    /// <summary>За сколько секунд ходьбы усталость доходит от нуля до предела.</summary>
-    public const double FATIGUE_FULL_SECONDS = 6 * 3600;
 
     /// <summary>Во сколько раз жажда ускоряет накопление усталости при 100 %.</summary>
     public const double THIRST_FATIGUE_BOOST = 2.0;
@@ -34,44 +39,139 @@ internal sealed class Needs
     /// <summary>Сколько секунд житель пьёт: за это время жажда линейно уходит в ноль.</summary>
     public const double DRINK_SECONDS = 30;
 
-    /// <summary>Сколько секунд длится дневной отдых.</summary>
-    public const double REST_SECONDS = 30 * 60;
+    /// <summary>
+    /// До какой жажды житель напивается попутно, оказавшись в воде по другому делу.
+    /// Ниже этого уровня вода «на ходу» не помогает: полностью — только водопой.
+    /// </summary>
+    public const double WADE_THIRST_FLOOR = 0.25;
 
-    /// <summary>Сколько секунд длится ночной сон.</summary>
+    /// <summary>
+    /// Сколько метров ходьбы дают 100 % усталости: 1.7 % за 500 м (≈ 29.4 км). Столько же,
+    /// сколько раньше давали 6 часов ходьбы, — поменялся только способ счёта: усталость
+    /// копится за пройденный путь, а не за время (стоя и в раздумьях житель не устаёт).
+    /// </summary>
+    public const double FATIGUE_FULL_METERS = 500 / 0.017;
+
+    /// <summary>Сколько секунд отдыха снимают весь ТЕКУЩИЙ слой усталости.</summary>
+    public const double REST_FULL_SECONDS = 30 * 60;
+
+    /// <summary>
+    /// Ночной сон: столько секунд. За это время снимается <see cref="SLEEP_FIXED_SHARE"/>
+    /// фиксированного слоя — меньше проспал, меньше снял, дольше 8 часов не снимает больше.
+    /// </summary>
     public const double SLEEP_SECONDS = 8 * 3600;
+
+    /// <summary>Сколько фиксированного слоя снимает полный (8-часовой) сон.</summary>
+    public const double SLEEP_FIXED_SHARE = 0.5;
 
     /// <summary>Шанс прервать план за секунду при потребности 100 % и показатель кривой.</summary>
     public const double INTERRUPT_CHANCE_PER_SECOND = 0.2;
     public const double INTERRUPT_CURVE = 8;
 
-    /// <summary>Жажда или усталость: 0 — нет, 1 — предел.</summary>
+    /// <summary>Жажда: 0 — нет, 1 — предел.</summary>
     public double Thirst { get; private set; }
-    public double Fatigue { get; private set; }
+
+    /// <summary>Текущий слой усталости: копится за метры, снимается отдыхом.</summary>
+    public double FatigueCurrent { get; private set; }
+
+    /// <summary>Фиксированный слой: снимается только сном (и то наполовину).</summary>
+    public double FatigueFixed { get; private set; }
+
+    /// <summary>Усталость, которую житель чувствует: сумма слоёв (не больше предела).</summary>
+    public double Fatigue => Math.Min(1, FatigueFixed + FatigueCurrent);
 
     /// <summary>
-    /// Подрасти за <paramref name="seconds"/> секунд мира. Усталость копится только
-    /// в движении; во сне жажда не растёт (см. комментарий класса).
+    /// Жажда за <paramref name="seconds"/> секунд мира; во сне не растёт.
+    /// Усталость здесь не копится: её считают за метры, см. <see cref="Walk"/>.
     /// </summary>
-    public void Grow(double seconds, bool moving, bool sleeping)
+    public void Grow(double seconds, bool sleeping)
     {
         if (!sleeping)
             Thirst = Math.Min(1, Thirst + seconds / THIRST_FULL_SECONDS);
-
-        if (!moving)
-            return;
-
-        var boost = 1 + THIRST_FATIGUE_BOOST * Thirst;
-        Fatigue = Math.Min(1, Fatigue + seconds * boost / FATIGUE_FULL_SECONDS);
     }
 
-    /// <summary>Пить: жажда линейно уходит в ноль за <see cref="DRINK_SECONDS"/> секунд.</summary>
+    /// <summary>
+    /// Пройти <paramref name="meters"/> метров: столько-то текущей усталости. Жажда ускоряет
+    /// накопление (пить хочется — идёшь тяжелее). Выше предела не забираемся.
+    /// </summary>
+    public void Walk(double meters, double thirst)
+    {
+        if (meters <= 0)
+            return;
+
+        var boost = 1 + THIRST_FATIGUE_BOOST * thirst;
+
+        FatigueCurrent = Math.Min(FatigueLimit, FatigueCurrent + meters * boost / FATIGUE_FULL_METERS);
+    }
+
+    /// <summary>Сколько ещё влезет в текущий слой: фиксированный его подпирает снизу.</summary>
+    private double FatigueLimit => Math.Max(0, 1 - FatigueFixed);
+
+    /// <summary>
+    /// Отдых: текущий слой уходит весь за <see cref="REST_FULL_SECONDS"/>. Фиксированный
+    /// не трогаем — отдыхом он не снимается.
+    /// </summary>
+    public void Rest(double seconds) => FatigueCurrent = Math.Max(0, FatigueCurrent - seconds / REST_FULL_SECONDS);
+
+    /// <summary>
+    /// Житель вернулся к делам (отдых кончился, начался сон): то, что не удалось снять,
+    /// становится фиксированным — до следующего сна ниже этого уровня усталость не опустится.
+    /// </summary>
+    public void Fix()
+    {
+        FatigueFixed = Math.Min(1, FatigueFixed + FatigueCurrent);
+        FatigueCurrent = 0;
+    }
+
+    /// <summary>Заснуть: сначала фиксируем накопленное, дальше сон снимает долю фиксированного.</summary>
+    public void BeginSleep()
+    {
+        if (_sleepBase >= 0)
+            return;
+
+        Fix();
+
+        _sleepBase = FatigueFixed;
+        _slept = 0;
+    }
+
+    /// <summary>
+    /// Спать: фиксированный слой уходит на <see cref="SLEEP_FIXED_SHARE"/> за 8 часов —
+    /// пропорционально проспанному, и не больше половины, сколько бы ни спал.
+    /// </summary>
+    public void Sleep(double seconds)
+    {
+        if (_sleepBase < 0)
+            BeginSleep();
+
+        _slept += seconds;
+
+        var share = SLEEP_FIXED_SHARE * Math.Min(1, _slept / SLEEP_SECONDS);
+
+        FatigueFixed = _sleepBase * (1 - share);
+    }
+
+    /// <summary>Проснуться: следующая ночь начнёт счёт заново.</summary>
+    public void WakeUp()
+    {
+        _sleepBase = -1;
+        _slept = 0;
+    }
+
+    /// <summary>Пить на водопое: жажда линейно уходит в ноль за <see cref="DRINK_SECONDS"/> секунд.</summary>
     public void Drink(double seconds) => Thirst = Math.Max(0, Thirst - seconds / DRINK_SECONDS);
 
-    /// <summary>Отдыхать: усталость уходит в ноль, если отдыхать все <see cref="REST_SECONDS"/>.</summary>
-    public void Rest(double seconds) => Fatigue = Math.Max(0, Fatigue - seconds / REST_SECONDS);
+    /// <summary>
+    /// Попутное питьё: житель в воде по другому делу. Освежает, но до
+    /// <see cref="WADE_THIRST_FLOOR"/> — совсем напиться можно только на водопое.
+    /// Пить почти не хочется — вода по пути ничего не меняет (жажду не поднимает).
+    /// </summary>
+    public void Sip(double seconds)
+    {
+        var afterSip = Math.Max(WADE_THIRST_FLOOR, Thirst - seconds / DRINK_SECONDS);
 
-    /// <summary>Спать: усталость восстанавливается полностью, если проспать все <see cref="SLEEP_SECONDS"/>.</summary>
-    public void Sleep(double seconds) => Fatigue = Math.Max(0, Fatigue - seconds / SLEEP_SECONDS);
+        Thirst = Math.Min(Thirst, afterSip);
+    }
 
     /// <summary>
     /// Шанс прервать план за секунду при такой потребности: 0.2 · need⁸.
@@ -95,10 +195,27 @@ internal sealed class Needs
         return RND.Double() < 1 - Math.Pow(1 - InterruptChance(need), seconds);
     }
 
-    /// <summary>Тестовый крючок: сразу поставить потребности (нужно --probe).</summary>
+    /// <summary>Тестовый крючок: сразу поставить жажду и ТЕКУЩИЙ слой усталости (нужно --probe).</summary>
     internal void Set(double thirst, double fatigue)
     {
         Thirst = Math.Clamp(thirst, 0, 1);
-        Fatigue = Math.Clamp(fatigue, 0, 1);
+        FatigueCurrent = Math.Clamp(fatigue, 0, 1);
+        FatigueFixed = 0;
+        WakeUp();
     }
+
+    /// <summary>Тестовый крючок: поставить оба слоя усталости по отдельности (нужно --probe).</summary>
+    internal void SetLayers(double thirst, double fixedFatigue, double currentFatigue)
+    {
+        Thirst = Math.Clamp(thirst, 0, 1);
+        FatigueFixed = Math.Clamp(fixedFatigue, 0, 1);
+        FatigueCurrent = Math.Clamp(currentFatigue, 0, 1 - FatigueFixed);
+        WakeUp();
+    }
+
+    /// <summary>Сколько проспал в этой ночи — для правила «дольше 8 часов не снимает больше».</summary>
+    private double _slept;
+
+    /// <summary>Фиксированный слой на момент засыпания; −1 — сейчас не спим.</summary>
+    private double _sleepBase = -1;
 }

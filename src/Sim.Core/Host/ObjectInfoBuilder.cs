@@ -25,6 +25,7 @@ internal class ObjectInfoBuilder(Map map, WorldSettings settings)
                 h.NextTaskTitle,
                 h.Thirst,
                 h.Fatigue,
+                h.FatigueFixed,
                 h.Path?.Start.ToEntityPoint(settings) ?? PointI.INVALID,
                 h.Path?.End.ToEntityPoint(settings) ?? PointI.INVALID).Text,
             _ => new DefaultInfo(obj.Id).Text,

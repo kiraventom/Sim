@@ -162,6 +162,12 @@ internal sealed class TerrainGrid(Map map, WorldSettings settings) : ICostField
 
     public bool IsPassable(Point point) => SpeedFactorAt(point) > 0;
 
+    /// <summary>
+    /// Клетка — проходимая вода или мокрый берег (там медленнее идти). Нужна жителям:
+    /// оказавшись в воде по другому делу, они пьют попутно (см. <see cref="Needs.Sip"/>).
+    /// </summary>
+    public bool IsWet(Point point) => SpeedFactorAt(point) == TerrainRules.WaterSpeedFactor;
+
     /// <summary>Помещается ли прямоугольник целиком на проходимую местность.</summary>
     public bool IsPassable(Rect rect)
     {

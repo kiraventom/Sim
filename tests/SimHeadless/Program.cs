@@ -778,26 +778,81 @@ public static class Program
     private static void CheckNeeds()
     {
         var thirsty = new Needs();
-        thirsty.Grow(Needs.THIRST_FULL_SECONDS, moving: false, sleeping: false);
+        thirsty.Grow(Needs.THIRST_FULL_SECONDS, sleeping: false);
         Check(Math.Abs(thirsty.Thirst - 1) < 1e-9, $"жажда доходит до предела за 6 ч: {thirsty.Thirst:0.000}");
-        Check(thirsty.Fatigue == 0, "стоя усталость не копится");
+        Check(thirsty.Fatigue == 0, "стоя усталость не копится: она за метры, а не за время");
 
-        var calm = new Needs();
-        calm.Grow(600, moving: true, sleeping: false);
+        // 1.7 % за 500 м — та же скорость, что раньше давали 6 часов ходьбы
+        var halfKm = new Needs();
+        halfKm.Walk(500, thirst: 0);
 
-        var tired = new Needs();
-        tired.Set(1, 0);
-        tired.Grow(600, moving: true, sleeping: false);
+        Check(Math.Abs(halfKm.FatigueCurrent - 0.017) < 1e-9,
+            $"500 м дают 1.7 % усталости: {halfKm.FatigueCurrent * 100:0.00} %");
 
-        Check(calm.Fatigue > 0, $"в ходьбе усталость копится: {calm.Fatigue:0.0000}");
-        Check(tired.Fatigue > calm.Fatigue * 2, $"жажда ускоряет усталость: {calm.Fatigue:0.0000} → {tired.Fatigue:0.0000}");
+        var thirstyWalk = new Needs();
+        thirstyWalk.Set(1, 0);
+        thirstyWalk.Walk(500, thirst: 1);
+
+        Check(Math.Abs(thirstyWalk.FatigueCurrent - 0.051) < 1e-9,
+            $"жажда ускоряет усталость ×3: {thirstyWalk.FatigueCurrent * 100:0.00} %");
+
+        // два слоя: отдых снимает текущий, фиксированный остаётся полом
+        var layered = new Needs();
+        layered.SetLayers(0, 0.6, 0.3);
+
+        layered.Rest(Needs.REST_FULL_SECONDS);
+        Check(Math.Abs(layered.FatigueCurrent) < 1e-9, $"отдых снимает текущий слой: {layered.FatigueCurrent:0.000}");
+        Check(Math.Abs(layered.FatigueFixed - 0.6) < 1e-9 && Math.Abs(layered.Fatigue - 0.6) < 1e-9,
+            $"фиксированный слой отдых не снимает: усталость {layered.Fatigue:0.000}");
+
+        // вернулся к делам — накопленное фиксируется, ниже этого уровня усталость не опустится
+        layered.Walk(5000, thirst: 0);
+        var currentBeforeFix = layered.FatigueCurrent;
+        layered.Fix();
+        Check(layered.FatigueCurrent == 0 && Math.Abs(layered.FatigueFixed - (0.6 + currentBeforeFix)) < 1e-9,
+            $"возврат к делам фиксирует накопленное: {layered.FatigueFixed:0.000}");
 
         var asleep = new Needs();
         asleep.Set(0.5, 1);
-        asleep.Grow(Needs.SLEEP_SECONDS, moving: false, sleeping: true);
+        asleep.Grow(Needs.SLEEP_SECONDS, sleeping: true);
+        asleep.BeginSleep();
         asleep.Sleep(Needs.SLEEP_SECONDS);
         Check(Math.Abs(asleep.Thirst - 0.5) < 1e-9, "во сне жажда не растёт");
-        Check(asleep.Fatigue == 0, "за 8 ч сна усталость уходит в ноль");
+        Check(Math.Abs(asleep.Fatigue - 0.5) < 1e-9, $"8 ч сна снимают половину усталости: {asleep.Fatigue:0.000}");
+
+        var shortSleep = new Needs();
+        shortSleep.Set(0.5, 1);
+        shortSleep.BeginSleep();
+        shortSleep.Sleep(4 * 3600);
+        Check(Math.Abs(shortSleep.Fatigue - 0.75) < 1e-9, $"4 ч сна снимают четверть: {shortSleep.Fatigue:0.000}");
+
+        var longSleep = new Needs();
+        longSleep.Set(0.5, 1);
+        longSleep.BeginSleep();
+        longSleep.Sleep(16 * 3600);
+        Check(Math.Abs(longSleep.Fatigue - 0.5) < 1e-9, $"дольше 8 ч сна не снимает больше: {longSleep.Fatigue:0.000}");
+
+        // вчерашний сон не мешает сегодняшнему: новая ночь считает заново — от того,
+        // что накопилось за новый день (остаток после сна + полкилометра ходьбы)
+        longSleep.WakeUp();
+        longSleep.Walk(500, thirst: 0);
+        longSleep.BeginSleep();
+        longSleep.Sleep(Needs.SLEEP_SECONDS);
+
+        var nextNight = (0.5 + 500 / Needs.FATIGUE_FULL_METERS) / 2;
+        Check(Math.Abs(longSleep.Fatigue - nextNight) < 1e-9,
+            $"следующая ночь снимает половину от нового остатка: {longSleep.Fatigue:0.000} (ждали {nextNight:0.000})");
+
+        // вода по пути: освежает, но до 25 % — совсем напиться можно только на водопое
+        var wade = new Needs();
+        wade.Set(1, 0);
+        wade.Sip(Needs.DRINK_SECONDS);
+        Check(Math.Abs(wade.Thirst - Needs.WADE_THIRST_FLOOR) < 1e-9,
+            $"в воде по пути жажда падает только до {Needs.WADE_THIRST_FLOOR * 100:0} %: {wade.Thirst:0.000}");
+
+        wade.Set(0.1, 0);
+        wade.Sip(Needs.DRINK_SECONDS);
+        Check(Math.Abs(wade.Thirst - 0.1) < 1e-9, $"если пить почти не хочется, вода по пути не помогает: {wade.Thirst:0.000}");
 
         var drink = new Needs();
         drink.Set(1, 0);
@@ -810,8 +865,9 @@ public static class Program
 
         var rest = new Needs();
         rest.Set(0, 1);
-        rest.Rest(Needs.REST_SECONDS);
-        Check(rest.Fatigue == 0, "за 30 мин отдыха усталость уходит в ноль");
+        Check(Math.Abs(rest.Fatigue - 1) < 1e-9, $"очень усталый житель начинает с 100 %: {rest.Fatigue:0.000}");
+        rest.Rest(Needs.REST_FULL_SECONDS);
+        Check(rest.Fatigue == 0, "за 30 мин отдыха текущая усталость уходит в ноль");
 
         Check(!Needs.Roll(0, 1), "при нулевой потребности план не прерывается");
 
@@ -868,6 +924,51 @@ public static class Program
             world.Tick(World.SECONDS_PER_TICK);
 
         Check(human.Fatigue < fatigueAtRest, $"на отдыхе усталость падает: {fatigueAtRest:0.000} → {human.Fatigue:0.000}");
+
+        // отдых не «положенные полчаса», а пока есть что снимать: оставляем маленький текущий
+        // слой поверх фиксированного — отдых должен кончиться сам, а фиксированный остаться
+        human.SetLayers(0, 0.3, 0.05);
+
+        var restEnded = false;
+
+        for (var tick = 0; tick < 12000 && !restEnded; ++tick)
+        {
+            world.Tick(World.SECONDS_PER_TICK);
+            restEnded = human.Activity != HumanActivity.Resting;
+        }
+
+        Check(restEnded, $"отдых кончается сам, когда снят текущий слой (сейчас «{human.CurrentTaskTitle}»)");
+        Check(human.FatigueFixed > 0.29,
+            $"после отдыха фиксированный слой остался полом: фикс. {human.FatigueFixed:0.000}");
+        Check(Math.Abs(human.Fatigue - human.FatigueFixed) < 1e-6,
+            $"отдых не опускает усталость ниже фиксированной: {human.Fatigue:0.000} против {human.FatigueFixed:0.000}");
+
+        // --- вода по пути ------------------------------------------------------
+        // Житель идёт по другому делу через мелководье: пить можно, но не до конца.
+        var wading = world.NearestWaterPoint(map[human.Id].Pos);
+
+        Check(!wading.IsInvalid() && terrain.IsWet(wading),
+            $"мелководье помечено как вода: {wading} → {terrain.SpeedFactorAt(wading):0.00}");
+
+        if (!wading.IsInvalid())
+        {
+            MoveNear(map, terrain, human, wading);
+
+            world.SetTimeSeconds(13 * 3600);   // день
+            human.SetNeeds(0.5, 0);            // хочется пить умеренно — специально к воде не пойдёт
+
+            var thirstBeforeWade = human.Thirst;
+
+            for (var tick = 0; tick < 30; ++tick)
+                world.Tick(World.SECONDS_PER_TICK);
+
+            Check(human.Thirst < thirstBeforeWade - 1e-6,
+                $"в воде по пути жажда падает: {thirstBeforeWade:0.000} → {human.Thirst:0.000}");
+            Check(human.Thirst >= Needs.WADE_THIRST_FLOOR - 1e-9,
+                $"ниже {Needs.WADE_THIRST_FLOOR * 100:0} % вода по пути не напивает: {human.Thirst:0.000}");
+            Check(human.CurrentTaskTitle is not ("пьёт воду" or "идёт к воде"),
+                $"попутное питьё не превращается в водопой: «{human.CurrentTaskTitle}»");
+        }
 
         // --- водопой ----------------------------------------------------------
         // ставим жителя к самой воде: пешком через полкарты проверка шла бы минутами
