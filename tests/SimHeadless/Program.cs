@@ -818,19 +818,34 @@ public static class Program
         asleep.BeginSleep();
         asleep.Sleep(Needs.SLEEP_SECONDS);
         Check(Math.Abs(asleep.Thirst - 0.5) < 1e-9, "во сне жажда не растёт");
-        Check(Math.Abs(asleep.Fatigue - 0.5) < 1e-9, $"8 ч сна снимают половину усталости: {asleep.Fatigue:0.000}");
+        Check(Math.Abs(asleep.Fatigue - 0.5) < 1e-9, $"8 ч сна снимают половину шкалы: {asleep.Fatigue:0.000}");
 
         var shortSleep = new Needs();
         shortSleep.Set(0.5, 1);
         shortSleep.BeginSleep();
         shortSleep.Sleep(4 * 3600);
-        Check(Math.Abs(shortSleep.Fatigue - 0.75) < 1e-9, $"4 ч сна снимают четверть: {shortSleep.Fatigue:0.000}");
+        Check(Math.Abs(shortSleep.Fatigue - 0.75) < 1e-9, $"4 ч сна снимают четверть шкалы: {shortSleep.Fatigue:0.000}");
 
         var longSleep = new Needs();
         longSleep.Set(0.5, 1);
         longSleep.BeginSleep();
         longSleep.Sleep(16 * 3600);
         Check(Math.Abs(longSleep.Fatigue - 0.5) < 1e-9, $"дольше 8 ч сна не снимает больше: {longSleep.Fatigue:0.000}");
+
+        // сон снимает долю ШКАЛЫ, а не долю накопленного: при 30 % за ночь уходит все 30 п.п.
+        // (в ноль), при 80 % — ровно 50 п.п., то есть остаётся 30 %, а не 40 %.
+        var lightSleep = new Needs();
+        lightSleep.Set(0.5, 0.3);
+        lightSleep.BeginSleep();
+        lightSleep.Sleep(Needs.SLEEP_SECONDS);
+        Check(lightSleep.Fatigue == 0, $"лёгкая усталость (30 %) за ночь уходит в ноль: {lightSleep.Fatigue:0.000}");
+
+        var heavySleep = new Needs();
+        heavySleep.Set(0.5, 0.8);
+        heavySleep.BeginSleep();
+        heavySleep.Sleep(Needs.SLEEP_SECONDS);
+        Check(Math.Abs(heavySleep.Fatigue - 0.3) < 1e-9,
+            $"сильная усталость (80 %) теряет ровно 50 п.п.: {heavySleep.Fatigue:0.000}");
 
         // вчерашний сон не мешает сегодняшнему: новая ночь считает заново — от того,
         // что накопилось за новый день (остаток после сна + полкилометра ходьбы)
@@ -839,9 +854,9 @@ public static class Program
         longSleep.BeginSleep();
         longSleep.Sleep(Needs.SLEEP_SECONDS);
 
-        var nextNight = (0.5 + 500 / Needs.FATIGUE_FULL_METERS) / 2;
+        var nextNight = 0.5 + 500 / Needs.FATIGUE_FULL_METERS - Needs.SLEEP_FATIGUE_DROP;
         Check(Math.Abs(longSleep.Fatigue - nextNight) < 1e-9,
-            $"следующая ночь снимает половину от нового остатка: {longSleep.Fatigue:0.000} (ждали {nextNight:0.000})");
+            $"следующая ночь снимает те же 50 п.п. от нового остатка: {longSleep.Fatigue:0.000} (ждали {nextNight:0.000})");
 
         // вода по пути: освежает, но до 25 % — совсем напиться можно только на водопое
         var wade = new Needs();

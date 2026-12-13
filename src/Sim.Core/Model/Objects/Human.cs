@@ -238,7 +238,8 @@ internal class SleepTask(World world, Map map) : HumanTask(world, map)
         if (!_asleep)
             return false;
 
-        // засыпание: накопленное за день становится фиксированным, и сон снимает его половину
+        // засыпание: накопленное за день становится фиксированным, за ночь из него уходит
+        // половина шкалы (см. Needs.Sleep)
         human.BeginSleep();
 
         human.Sleep(World.DeltaSeconds);
@@ -632,10 +633,10 @@ internal class Human : Movable
     /// <summary>Вернулся к делам: неснятая усталость становится фиксированной (зовёт <see cref="RestTask"/>).</summary>
     internal void FixFatigue() => Vitals.Fix();
 
-    /// <summary>Заснуть: накопленное фиксируется, сон снимает половину (зовёт <see cref="SleepTask"/>).</summary>
+    /// <summary>Заснуть: накопленное фиксируется, сон снимает до 50 п.п. шкалы (зовёт <see cref="SleepTask"/>).</summary>
     internal void BeginSleep() => Vitals.BeginSleep();
 
-    /// <summary>Спать (зовёт <see cref="SleepTask"/>): доля фиксированного слоя уходит по часам.</summary>
+    /// <summary>Спать (зовёт <see cref="SleepTask"/>): половина шкалы уходит по часам.</summary>
     internal void Sleep(double seconds) => Vitals.Sleep(seconds);
 
     /// <summary>Проснуться (зовёт <see cref="SleepTask"/>).</summary>
