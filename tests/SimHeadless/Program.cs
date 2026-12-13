@@ -67,6 +67,9 @@ public static class Program
         if (args.Contains("--probe"))
             return RunProbe();
 
+        if (args.Any(a => a == "--sprites" || a.StartsWith("--sprites=")))
+            return Sprites.Run(PathOption(args, "--sprites", "/tmp/sim-sprites.png"));
+
         if (args.Contains("--bench"))
             return Bench.Run(args.Contains("--big"), IntOption(args, "--size", 1000), IntOption(args, "--obstacles", 160));
 
@@ -152,6 +155,14 @@ public static class Program
                 : fallback;
     }
 
+    /// <summary>Путь в аргументе вида <c>--name=путь</c>; без значения — путь по умолчанию.</summary>
+    private static string PathOption(string[] args, string name, string fallback)
+    {
+        var option = args.FirstOrDefault(a => a.StartsWith(name + "="));
+
+        return option is not null ? option[(name.Length + 1)..] : fallback;
+    }
+
     /// <summary>Числовой аргумент вида <c>--name=N</c>; иначе — значение по умолчанию.</summary>
     private static int IntOption(string[] args, string name, int fallback)
     {
@@ -179,9 +190,7 @@ public static class Program
         var seedBox = view.FindControl<TextBox>("SeedBox");
         var createButton = view.FindControl<Button>("NewWorldCreateButton");
         var cancelButton = view.FindControl<Button>("NewWorldCancelButton");
-        var normalRadio = view.FindControl<RadioButton>("NormalWorldRadio");
-        var customRadio = view.FindControl<RadioButton>("CustomWorldRadio");
-        var customSettings = view.FindControl<StackPanel>("CustomWorldSettings");
+        var worldModeHint = view.FindControl<TextBlock>("WorldModeHint");
 
         await Task.Delay(1500);   // хост поставил объекты, таймер панелей их показал
 
@@ -404,16 +413,16 @@ public static class Program
         await Task.Delay(200);
 
         Check(newWorldPanel.IsVisible, "окно нового мира открылось");
-        Check(normalRadio?.IsChecked == true, "в окне по умолчанию выбран «обычный»");
-        Check(customSettings?.IsVisible == false, "настройки «настраиваемого» спрятаны, пока выбран «обычный»");
+        Check(worldModeHint?.Text?.Contains("домов нет") == true,
+            $"в окне подписано, что домов нет: {worldModeHint?.Text}");
 
-        // размер мира и число жителей выбираются в любом окне — и в «обычном» тоже.
-        // IsEffectivelyVisible, а не IsVisible: у вложенных полей IsVisible свой, а
-        // спрятан ли их родитель, знает только платформа.
-        Check(mapSizeBox?.IsEffectivelyVisible == true, "в «обычном» мире виден выбор размера мира");
-        Check(humansBox?.IsEffectivelyVisible == true, "в «обычном» мире виден выбор числа жителей");
-        Check(obstaclesBox?.IsEffectivelyVisible == false && seedBox?.IsEffectivelyVisible == false,
-            "у «обычного» нет полей препятствий и сида — они только у настраиваемого");
+        // Режим генерации один: переключать нечего, а всё, что есть в окне, — настройки
+        // одного и того же мира. IsEffectivelyVisible, а не IsVisible: у вложенных полей
+        // IsVisible свой, а спрятан ли их родитель, знает только платформа.
+        Check(mapSizeBox?.IsEffectivelyVisible == true, "виден выбор размера мира");
+        Check(humansBox?.IsEffectivelyVisible == true, "виден выбор числа жителей");
+        Check(obstaclesBox?.IsEffectivelyVisible == true && seedBox?.IsEffectivelyVisible == true,
+            "поля препятствий и сида видны всегда — «режимов» больше нет");
         // Мельче 2000 (200 м) вариантов нет: с настоящими размерами (озеро радиусом 30–55 м,
         // русло 12–22 м) на 50–100 м от них оставались огрызки.
         Check((mapSizeBox?.ItemsSource as IEnumerable<string>)?.Count() == 4,
@@ -424,7 +433,7 @@ public static class Program
             "последний вариант — 15 000 × 15 000 (1.5 км)");
         Results.Add("размеры: " + string.Join(", ", (mapSizeBox?.ItemsSource as IEnumerable<string>) ?? []));
 
-        // 7а. «Обычный» мир без настроек: домов нет, жители гуляют
+        // 7а. Мир по умолчанию: домов нет, жители гуляют
         createButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await Task.Delay(2000);
 
@@ -434,21 +443,14 @@ public static class Program
         snapshot = new EntitySnapshot();
         view.WorldHostForTests.UpdateSnapshot(snapshot);
 
-        Check(snapshot.Buildings.Count == 0, $"в обычном мире нет домов: {snapshot.Buildings.Count}");
-        Check(snapshot.Humans.Count == 20, $"в обычном мире 20 жителей: {snapshot.Humans.Count}");
-        Check(snapshot.Obstacles.Count > 0, $"ландшафт в обычном мире есть: {snapshot.Obstacles.Count}");
+        Check(snapshot.Buildings.Count == 0, $"в мире нет домов: {snapshot.Buildings.Count}");
+        Check(snapshot.Humans.Count == 20, $"в мире 20 жителей: {snapshot.Humans.Count}");
+        Check(snapshot.Obstacles.Count > 0, $"ландшафт в мире есть: {snapshot.Obstacles.Count}");
 
-        // 7б. «Настраиваемый»: 2000 × 2000, 5 жителей, без препятствий, сид 42.
-        // Дома теперь только в настраиваемом мире.
+        // 7б. 2000 × 2000, 5 жителей, без препятствий, сид 42.
         newWorldButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await Task.Delay(200);
 
-        Check(customRadio?.IsChecked == false, "после обычного мира окно снова открывается на «обычном»");
-
-        customRadio.IsChecked = true;
-        await Task.Delay(100);
-
-        Check(customSettings?.IsVisible == true, "у «настраиваемого» видны поля");
         Check(Math.Abs((humansBox?.Value ?? 0) - 20) < 0.5m, $"в поле жителей текущее число: {humansBox?.Value}");
         Check(obstaclesBox?.IsChecked == true, "препятствия отмечены — как в текущем мире");
 
@@ -469,18 +471,13 @@ public static class Program
 
         snapshot = new EntitySnapshot();
         view.WorldHostForTests.UpdateSnapshot(snapshot);
-        Results.Add($"настраиваемый мир: жителей {snapshot.Humans.Count}, домов {snapshot.Buildings.Count}, "
+        Results.Add($"мир без препятствий: жителей {snapshot.Humans.Count}, домов {snapshot.Buildings.Count}, "
             + $"препятствий {snapshot.Obstacles.Count}");
         Check(snapshot.Humans.Count is > 0 and <= 5, $"в новом мире 5 жителей: {snapshot.Humans.Count}");
         Check(snapshot.Obstacles.Count == 0, "в новом мире нет препятствий");
-        Check(snapshot.Buildings.Count == snapshot.Humans.Count, "в настраиваемом мире у каждого жителя дом");
-
-        // Размер мира теперь настоящий: дом — 10 м (100 клеток), житель — 0.5 м (5 клеток),
-        // на любой карте; клетка — 10 см.
-        var houseCells = snapshot.Buildings.Select(b => b.Rect.Width).Distinct().ToList();
-        Results.Add($"размеры в мире 2000: дома {string.Join(",", houseCells)} клеток, "
-            + $"жители {string.Join(",", snapshot.Humans.Select(h => h.Rect.Width).Distinct())} клеток");
-        Check(houseCells.Count == 1 && houseCells[0] == 100, $"дом — 100 клеток (10 м): {string.Join(",", houseCells)}");
+        Check(snapshot.Buildings.Count == 0, "домов нет ни в каком мире — режим генерации один");
+        Check(snapshot.Humans.All(h => h.Rect.Width == 5),
+            $"житель везде 5 клеток (0.5 м): {string.Join(",", snapshot.Humans.Select(h => h.Rect.Width).Distinct())}");
         Check(view.WorldHostForTests.WorldSize.Width == 2000, "мир именно 2000×2000 клеток");
 
         // 7в. Ещё один новый мир — с препятствиями и сидом. Это ровно тот случай, на который
@@ -501,15 +498,14 @@ public static class Program
 
         Results.Add($"мир с препятствиями: {OneLine(worldInfo?.Text)}");
         Check(snapshot.Obstacles.Count > 0, $"в мире есть препятствия: {snapshot.Obstacles.Count}");
-        // видимых может быть меньше: отдыхающих дома не рисуют (RestHomeTask)
+        // видимых может быть меньше: в доме отдыхающих не рисуют (RestHomeTask)
         Check(snapshot.Humans.Count is >= 18 and <= 20,
             $"в мире с препятствиями 20 жителей (видимых {snapshot.Humans.Count})");
         Check(worldInfo?.Text?.Contains("Жителей: 20") == true, "панель мира показывает 20 жителей");
-        Check(snapshot.Buildings.Count == 20, $"в настраиваемом мире 20 домов: {snapshot.Buildings.Count}");
 
-        // 7г. Мир 2000×2000 с одним жителем и без препятствий. Проверяем не только «житель есть»,
-        // но и что он нарисован в масштабе ЭТОГО мира, и что тап по нарисованному месту
-        // его выбирает. Раньше после смены мира карта рисовалась в масштабе предыдущего.
+        // 7г. Мир 2000×2000 с одним жителем и без препятствий: проверяем, что житель нарисован
+        // и что тап по нарисованному месту его выбирает. Раньше после смены мира карта
+        // рисовалась в масштабе предыдущего.
         newWorldButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await Task.Delay(200);
 
@@ -538,8 +534,7 @@ public static class Program
         view.RedrawForTests();
         await Task.Delay(250);
 
-        var (houseW, houseH, _) = MeasureColor(bitmap, 240, 255, 255);   // Azure = дом
-        var (humanW, humanH, _) = MeasureColor(bitmap, 144, 238, 144);   // LightGreen = житель
+        var (humanW, humanH, humanPixels, humanBottom) = MeasureColor(bitmap, 144, 238, 144);   // LightGreen = житель
 
         var noTint = HashBitmap(bitmap);
 
@@ -550,17 +545,17 @@ public static class Program
         Check(HashBitmap(bitmap) != noTint, "тинт суток меняет картинку");
 
         var onlyHuman = snapshot.Humans.FirstOrDefault();
-        var expectedHouse = snapshot.Buildings.FirstOrDefault().Rect.Width * (double)mapPixels / worldSide;
-        var expectedHuman = onlyHuman.Rect.Width * (double)mapPixels / worldSide;
+        var expectedBottom = onlyHuman.Rect.Bottom * (double)mapPixels / worldSide;
 
-        Results.Add($"масштаб отрисовки в мире {worldSide}: дом {houseW}x{houseH} px "
-            + $"(ожидалось {expectedHouse:0.0}), житель {humanW}x{humanH} px (ожидалось {expectedHuman:0.0}), "
-            + $"битмап {mapPixels}");
+        Results.Add($"житель в мире {worldSide}: {humanW}x{humanH} px, пикселей {humanPixels}, "
+            + $"низ {humanBottom}, ожидался {expectedBottom:0.0}, битмап {mapPixels}");
 
         Check(worldSide == 2000, $"мир 2000×2000: {worldSide}");
         Check(snapshot.Humans.Count == 1, $"в мире один житель: {snapshot.Humans.Count}");
-        Check(Math.Abs(houseW - expectedHouse) <= 2, "дом нарисован в масштабе нового мира");
-        Check(Math.Abs(humanW - expectedHuman) <= 2, "житель нарисован в масштабе нового мира");
+        Check(humanPixels > 0, "житель нарисован");
+        Check(humanH > humanW, $"житель нарисован фигурой «сверху и сбоку», а не квадратом: {humanW}x{humanH}");
+        Check(Math.Abs(humanBottom - expectedBottom) <= 2,
+            $"спрайт стоит на земле там, где стоит житель: низ {humanBottom}, ожидался {expectedBottom:0.0}");
 
         CheckMapFit(map, view, "мир №2");
 
@@ -574,14 +569,11 @@ public static class Program
             + $"выбрано {view.WorldHostForTests.SelectedObjectId})");
 
         // 8. Скриншот открытого окна нового мира — отдельным файлом. Показываем его
-        // в том виде, в каком оно открывается по умолчанию: выбран «обычный».
+        // в том виде, в каком оно открывается по умолчанию.
         newWorldButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await Task.Delay(200);
 
-        normalRadio.IsChecked = true;
-        await Task.Delay(200);
-
-        Check(customSettings?.IsVisible == false, "в «обычном» поля снова спрятаны");
+        Check(worldModeHint?.IsEffectivelyVisible == true, "в окне видна подпись режима");
 
         var dialogPath = System.IO.Path.Combine(
             System.IO.Path.GetDirectoryName(outPath) ?? ".",
@@ -916,16 +908,17 @@ public static class Program
         }
 
         // --- дневной отдых ---------------------------------------------------
-        // дом рядом — отдых дома; на дорожку к дому уходит до пары сотен тиков
-        var nearHome = MoveNear(map, terrain, human, map[human.House.Id].Pos);
-        Results.Add($"житель переставлен к дому: {nearHome}");
-
+        // Домов в мире больше нет: отдых и сон идут под кроной (см. CrownBedPoint).
+        // Жителя ставим под крону — иначе проверка меряет не поведение, а длину прогулки
+        // до другого конца карты.
         world.SetTimeSeconds(12 * 3600);   // полдень
         human.SetNeeds(0, 1);              // очень устал
 
+        MoveNear(map, terrain, human, world.CrownBedPoint(map[humanId].Pos));
+
         var resting = false;
 
-        for (var tick = 0; tick < 5000 && !resting; ++tick)
+        for (var tick = 0; tick < 30000 && !resting; ++tick)
         {
             world.Tick(World.SECONDS_PER_TICK);
             resting = human.Activity == HumanActivity.Resting;
@@ -1017,21 +1010,21 @@ public static class Program
         Check(backToDay, $"после водопоя житель возвращается к прерванному делу (сейчас «{human.CurrentTaskTitle}»)");
 
         // --- сон --------------------------------------------------------------
-        MoveNear(map, terrain, human, map[human.House.Id].Pos);
+        MoveNear(map, terrain, human, world.CrownBedPoint(map[humanId].Pos));
 
         world.SetTimeSeconds(30 * 60);   // 00:30 — ночь
         human.SetNeeds(0, 0.8);
 
         var asleep = false;
 
-        for (var tick = 0; tick < 5000 && !asleep; ++tick)
+        for (var tick = 0; tick < 30000 && !asleep; ++tick)
         {
             world.Tick(World.SECONDS_PER_TICK);
             asleep = human.Activity == HumanActivity.Sleeping;
         }
 
         Check(asleep, $"ночью житель лёг спать (сейчас «{human.CurrentTaskTitle}»)");
-        Check(!human.IsOutside, "домашний житель спит внутри дома");
+        Check(human.IsOutside, "житель без дома: спит под кроной, а не в помещении");
 
         var thirstBefore = human.Thirst;
         var fatigueBefore = human.Fatigue;
@@ -1057,8 +1050,8 @@ public static class Program
         CheckCrownBedPoints(world, map, terrain, map[humanId].Pos);
 
         // --- отдых и сон без дома: под кроной --------------------------------
-        // Отдельный житель без дома: тот, что спит в доме, провёл бы в проверке 8 часов
-        // мира. Дома этому не выдаём.
+        // Отдельный житель: проверка занимает часы мира, и на общем жителе она мешала бы
+        // остальным проверкам потребностей.
         var homeless = host.Services.GetRequiredService<HumanFactory>().Build();
 
         Check(map.TryPlace(homeless.Id, homeless.RandStartRect(map)), "житель без дома поставлен на карту");
@@ -2330,11 +2323,14 @@ public static class Program
         }
     }
 
-    /// <summary>Габарит пятна заданного цвета в битмапе — проверка масштаба отрисовки.</summary>
-    private static (int Width, int Height, int Count) MeasureColor(WriteableBitmap bitmap, byte r, byte g, byte b)
+    /// <summary>
+    /// Габарит пятна заданного цвета в битмапе и его низ — проверка отрисовки: спрайт стоит
+    /// на земле, то есть его низ должен совпадать с низом прямоугольника объекта.
+    /// </summary>
+    private static (int Width, int Height, int Count, int Bottom) MeasureColor(WriteableBitmap bitmap, byte r, byte g, byte b)
     {
         if (bitmap is null)
-            return (0, 0, 0);
+            return (0, 0, 0, 0);
 
         using var buffer = bitmap.Lock();
         var bytes = new byte[buffer.RowBytes * buffer.Size.Height];
@@ -2357,7 +2353,7 @@ public static class Program
             }
         }
 
-        return maxX < 0 ? (0, 0, 0) : (maxX - minX + 1, maxY - minY + 1, count);
+        return maxX < 0 ? (0, 0, 0, 0) : (maxX - minX + 1, maxY - minY + 1, count, maxY);
     }
 
     private static int Report()

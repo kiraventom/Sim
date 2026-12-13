@@ -26,14 +26,22 @@ public static class Brushes
     public static SKPaint Obstacle { get; } = new SKPaint { Color = SKColors.Brown };
 
     public static SKPaint Rock { get; } = new SKPaint { Color = new SKColor(0x76, 0x72, 0x6C) };
+
+    /// <summary>Подошва камня: тот же серый, но заметно темнее — камень стоит на земле.</summary>
+    public static SKPaint RockShadow { get; } = new SKPaint { Color = new SKColor(0x45, 0x42, 0x3E) };
     public static SKPaint Forest { get; } = new SKPaint { Color = new SKColor(0x24, 0x5C, 0x33) };
 
     /// <summary>
-    /// Ствол дерева: пятно в центре кроны — единственное непроходимое в дереве.
-    /// Тот же зелёный, что у кроны, но заметно темнее (тот же оттенок и насыщенность,
-    /// светлота ниже), чтобы ствол читался на кроне, но не выпадал из «леса».
+    /// Ствол дерева: единственное непроходимое в дереве. Коричневый — так дерево в виде
+    /// «сверху и сбоку» читается сразу: зелёная крона на коричневой ноге.
     /// </summary>
-    public static SKPaint Trunk { get; } = new SKPaint { Color = new SKColor(0x1A, 0x42, 0x25) };
+    public static SKPaint Trunk { get; } = new SKPaint { Color = new SKColor(0x5B, 0x3A, 0x22) };
+
+    /// <summary>
+    /// Кайма кроны: тёмный оттенок того же зелёного. Без неё кроны соседних деревьев
+    /// сливаются в одно зелёное пятно — кайма отделяет ближнюю крону от дальней.
+    /// </summary>
+    public static SKPaint ForestEdge { get; } = new SKPaint { Color = new SKColor(0x12, 0x2B, 0x17) };
 
     /// <summary>
     /// Вода одна на всё: река и озеро рисуются одним цветом — по просьбе автора
@@ -41,7 +49,11 @@ public static class Brushes
     /// </summary>
     public static SKPaint Water { get; } = new SKPaint { Color = new SKColor(0x1D, 0x4E, 0x8C) };
 
+    /// <summary>Крыша дома (верх спрайта): светлая, чтобы дом читался на траве.</summary>
     public static SKPaint Building { get; } = new SKPaint { Color = SKColors.Azure };
+
+    /// <summary>Стена дома (низ спрайта): та же азур, но темнее крыши.</summary>
+    public static SKPaint BuildingWall { get; } = new SKPaint { Color = new SKColor(0x6B, 0xB6, 0xD2) };
     public static SKPaint Background { get; } = new SKPaint { Color = new SKColor(0x22, 0x22, 0x22) };
     public static SKPaint Visor { get; } = new SKPaint { Color = new SKColor(0xEE, 0x33, 0x33), IsStroke = true, PathEffect = SKPathEffect.CreateDash([ 5, 5 ], 0) };
 
@@ -49,9 +61,12 @@ public static class Brushes
     public static SKPaint SelectedHuman { get; } = ApplySelection(Human);
     public static SKPaint SelectedObstacle { get; } = ApplySelection(Obstacle);
     public static SKPaint SelectedBuilding { get; } = ApplySelection(Building);
+    public static SKPaint SelectedBuildingWall { get; } = ApplySelection(BuildingWall);
+    public static SKPaint SelectedRockShadow { get; } = ApplySelection(RockShadow);
 
     public static SKPaint SelectedRock { get; } = ApplySelection(Rock);
     public static SKPaint SelectedForest { get; } = ApplySelection(Forest);
+    public static SKPaint SelectedForestEdge { get; } = ApplySelection(ForestEdge);
     public static SKPaint SelectedTrunk { get; } = ApplySelection(Trunk);
     public static SKPaint SelectedWater { get; } = ApplySelection(Water);
 

@@ -90,18 +90,11 @@
                 <StackPanel Spacing="10">
                     <TextBlock Text="Новый мир" FontSize="16" Foreground="#EEEEEE" />
 
-                    <!-- Мир бывает двух видов: «обычный» — готовый, без домов; «настраиваемый» —
-                         с домами, без препятствий и с сидом. Размер мира и число жителей
-                         выбираются в обоих — это то, что меняют чаще всего. -->
-                    <StackPanel Orientation="Horizontal" Spacing="14">
-                        <RadioButton Name="NormalWorldRadio" Content="обычный"
-                                     IsChecked="True" IsCheckedChanged="OnWorldModeChanged" FontSize="13" />
-                        <RadioButton Name="CustomWorldRadio" Content="настраиваемый"
-                                     IsCheckedChanged="OnWorldModeChanged" FontSize="13" />
-                    </StackPanel>
-
-                    <TextBlock Name="NormalWorldHint" FontSize="11" Foreground="#999999"
-                               TextWrapping="Wrap" Text="без домов · жители просто гуляют · ландшафт есть" />
+                    <!-- Режим генерации один (дома не генерируются): выбор только из того,
+                         что действительно можно менять — размер, число жителей, ландшафт, сид. -->
+                    <TextBlock Name="WorldModeHint" FontSize="11" Foreground="#999999"
+                               TextWrapping="Wrap"
+                               Text="домов нет · жители гуляют и ночуют под кроной · ландшафт есть" />
 
                     <StackPanel Spacing="10">
                         <StackPanel Spacing="3">
@@ -116,8 +109,7 @@
                         </StackPanel>
                     </StackPanel>
 
-                    <!-- Только у «настраиваемого»: что ещё отличается от готового мира. -->
-                    <StackPanel Name="CustomWorldSettings" Spacing="10" IsVisible="False">
+                    <StackPanel Spacing="10">
                         <CheckBox Name="ObstaclesBox" Content="препятствия (озеро, река, лес, камни)"
                                   IsChecked="True" FontSize="12" />
 

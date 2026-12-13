@@ -146,7 +146,6 @@ public class HostBuilder
             .AddSingleton<PlanFactory>()
             .AddSingleton<HumanFactory>()
             .AddSingleton<ObstacleFactory>()
-            .AddSingleton<BuildingFactory>()
             .AddHostedService<WorldHost>();
 
         var host = _builder.Build();

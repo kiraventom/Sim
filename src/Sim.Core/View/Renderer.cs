@@ -4,6 +4,7 @@ using Sim.Model.Entities;
 using Sim.Model.Objects.Obstacles;
 using SkiaSharp;
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 
 namespace Sim.View;
@@ -271,80 +272,215 @@ public abstract class Renderer
         PanCalc.SetAbsTopLeft(clamped, Width, Height);
     }
 
+    // --- очередь отрисовки объектов -----------------------------------------
+
+    /// <summary>Что из «стоящего на земле» рисуем: у каждого своя фигура.</summary>
+    private enum PropKind
+    {
+        Tree,
+        Rock,
+        House,
+    }
+
     /// <summary>
-    /// Нарисовать препятствия одного слоя: кроны (<paramref name="crowns"/>) или всё
-    /// остальное. Два слоя — только ради порядка: крона — фон для ствола.
+    /// Объект в очереди кадра. <c>Depth</c> — низ подошвы по Y в координатах снапшота:
+    /// по ней дальние объекты рисуются раньше ближних.
     /// </summary>
-    private void DrawObstacles(int selectedObjectId, SKCanvas canvas, bool crowns)
+    private readonly record struct Prop(float Depth, int Id, PropKind Kind, SKRect Ground);
+
+    /// <summary>Переиспользуется между кадрами: на большой карте объектов десятки тысяч.</summary>
+    private readonly List<Prop> _props = [];
+
+    /// <summary>Дальние — первыми; при равной глубине порядок задаёт X, чтобы кадр был стабилен.</summary>
+    private static readonly Comparison<Prop> FarthestFirst = (a, b) =>
+        Math.Abs(a.Depth - b.Depth) > 0.5f
+            ? a.Depth.CompareTo(b.Depth)
+            : a.Ground.Left.CompareTo(b.Ground.Left);
+
+    /// <summary>
+    /// Нарисовать слой земли: воду (озеро и реку). Всё остальное — деревья, камни, дома,
+    /// жители — стоит на земле и рисуется отдельными спрайтами поверх (см. <see cref="DrawProps"/>).
+    /// </summary>
+    private void DrawWaterLayer(int selectedObjectId, SKCanvas canvas)
     {
         foreach (var entity in _snapshot.Obstacles)
         {
-            if ((entity.Kind == ObstacleKind.Forest) != crowns)
+            if (entity.Kind is not (ObstacleKind.Lake or ObstacleKind.River))
                 continue;
 
             var isSelected = entity.ObjectId == selectedObjectId;
             var brush = Brushes.ObstaclePaint(entity.Kind, isSelected);
 
-            var rect = ToSKRect(entity.Rect);
-            ApplyRenderScale(ref rect);
-            DrawRect(canvas, ref rect, brush);
+            var rect = ToScreenRect(entity.Rect);
+            DrawScreenRect(canvas, ref rect, brush);
 
             if (isSelected)
                 DrawInfo(canvas, rect, entity.ObjectId);
         }
     }
 
-    private void DrawEntities(int selectedObjectId, SKCanvas canvas)
+    private void DrawPathsLayer(int selectedObjectId, SKCanvas canvas)
     {
-        // Кроны — первыми, всё остальное поверх них: ствол стоит в центре кроны и должен
-        // быть виден (он единственный непроходимый), житель под кроной — тоже.
-        DrawObstacles(selectedObjectId, canvas, crowns: true);
-        DrawObstacles(selectedObjectId, canvas, crowns: false);
-
-        if (DrawPaths)
-        {
-            foreach (var entity in _snapshot.PathParts)
-            {
-                var isSelected = entity.ObjectId == selectedObjectId;
-                var brush = entity switch
-                {
-                    PathPartEntity p when p.IsRebuilt == true => Brushes.RebuiltPath,
-                    PathPartEntity p when p.IsFrozen == true => Brushes.FrozenPath,
-                    {} when isSelected => Brushes.SelectedPath,
-                    _ => Brushes.Path
-                };
-
-                var points = ToSKPoints(entity.A, entity.B);
-                ApplyRenderScale(ref points);
-                DrawLine(canvas, points, brush);
-            }
-        }
-
-        foreach (var entity in _snapshot.Humans)
+        foreach (var entity in _snapshot.PathParts)
         {
             var isSelected = entity.ObjectId == selectedObjectId;
-            var brush = isSelected ? Brushes.SelectedHuman : Brushes.Human;
+            var brush = entity switch
+            {
+                PathPartEntity p when p.IsRebuilt == true => Brushes.RebuiltPath,
+                PathPartEntity p when p.IsFrozen == true => Brushes.FrozenPath,
+                {} when isSelected => Brushes.SelectedPath,
+                _ => Brushes.Path
+            };
 
-            var rect = ToSKRect(entity.Rect);
-            ApplyRenderScale(ref rect);
-            DrawRect(canvas, ref rect, brush);
+            var points = ToSKPoints(entity.A, entity.B);
+            ApplyRenderScale(ref points);
+            DrawLine(canvas, points, brush);
+        }
+    }
 
-            if (isSelected)
-                DrawInfo(canvas, rect, entity.ObjectId);
+    /// <summary>
+    /// Деревья, камни и дома — от дальнего к ближнему. Порядок по земле: объект, который
+    /// стоит ниже на карте, ближе к смотрящему, и рисуется поверх того, что за ним. Иначе
+    /// крона дерева из глубины леса перекрывала бы ствол переднего, и глубина читалась бы
+    /// наоборот.
+    /// </summary>
+    private void DrawProps(int selectedObjectId, SKCanvas canvas)
+    {
+        CollectProps();
+
+        _props.Sort(FarthestFirst);
+
+        foreach (var prop in _props)
+            DrawProp(canvas, prop, selectedObjectId);
+    }
+
+    /// <summary>Собрать видимые объекты в очередь отрисовки (список переиспользуется между кадрами).</summary>
+    private void CollectProps()
+    {
+        _props.Clear();
+
+        var visible = new SKRect(0, 0, Width, Height);
+
+        foreach (var entity in _snapshot.Obstacles)
+        {
+            var kind = entity.Kind switch
+            {
+                ObstacleKind.Forest => PropKind.Tree,
+                ObstacleKind.Rock => PropKind.Rock,
+                _ => (PropKind?)null,   // ствол едет вместе с кроной, вода уже на земле
+            };
+
+            if (kind is null)
+                continue;
+
+            var ground = ToScreenRect(entity.Rect);
+
+            if (!IsSpriteVisible(ground, SpritePainter.UpFactor(entity.Kind), visible))
+                continue;
+
+            _props.Add(new Prop(entity.Rect.Bottom, entity.ObjectId, kind.Value, ground));
         }
 
         foreach (var entity in _snapshot.Buildings)
         {
-            var isSelected = entity.ObjectId == selectedObjectId;
-            var brush = isSelected ? Brushes.SelectedBuilding : Brushes.Building;
+            var ground = ToScreenRect(entity.Rect);
 
-            var rect = ToSKRect(entity.Rect);
-            ApplyRenderScale(ref rect);
-            DrawRect(canvas, ref rect, brush);
+            if (!IsSpriteVisible(ground, SpritePainter.UpFactor(SpriteKind.House), visible))
+                continue;
+
+            _props.Add(new Prop(entity.Rect.Bottom, entity.ObjectId, PropKind.House, ground));
+        }
+    }
+
+    /// <summary>
+    /// Попадает ли спрайт в кадр: фигура стоит на земле и уходит вверх, поэтому проверять
+    /// нужно не прямоугольник подошвы, а его продолжение вверх — иначе высокое дерево у
+    /// нижнего края экрана исчезало бы, как только его подошва уезжает из кадра.
+    /// </summary>
+    private static bool IsSpriteVisible(SKRect ground, float upFactor, SKRect visible)
+    {
+        var extend = ground.Height * upFactor;
+        var bounds = new SKRect(ground.Left, ground.Top - extend, ground.Right, ground.Bottom);
+
+        return bounds.IntersectsWith(visible);
+    }
+
+    private void DrawProp(SKCanvas canvas, in Prop prop, int selectedObjectId)
+    {
+        var selected = prop.Id == selectedObjectId;
+
+        switch (prop.Kind)
+        {
+            case PropKind.Tree:
+                SpritePainter.DrawTree(
+                    canvas, prop.Ground,
+                    Brushes.ObstaclePaint(ObstacleKind.Forest, selected),
+                    selected ? Brushes.SelectedForestEdge : Brushes.ForestEdge,
+                    Brushes.ObstaclePaint(ObstacleKind.Trunk, selected),
+                    prop.Id);
+                break;
+
+            case PropKind.Rock:
+                SpritePainter.DrawRock(
+                    canvas, prop.Ground,
+                    Brushes.ObstaclePaint(ObstacleKind.Rock, selected),
+                    selected ? Brushes.SelectedRockShadow : Brushes.RockShadow,
+                    prop.Id);
+                break;
+
+            case PropKind.House:
+                SpritePainter.DrawHouse(
+                    canvas, prop.Ground,
+                    selected ? Brushes.SelectedBuildingWall : Brushes.BuildingWall,
+                    selected ? Brushes.SelectedBuilding : Brushes.Building);
+                break;
+        }
+
+        if (selected)
+            DrawLabelAboveSprite(canvas, prop.Ground, SpritePainter.UpFactor(prop.Kind switch
+            {
+                PropKind.Tree => SpriteKind.Tree,
+                PropKind.Rock => SpriteKind.Rock,
+                _ => SpriteKind.House,
+            }), prop.Id);
+    }
+
+    /// <summary>
+    /// Жители — поверх всего: под кроной человека иначе не видно, а именно за ними и следят.
+    /// Фигура у жителя одна и та же, меняется только цвет (выбранный — светлее).
+    /// </summary>
+    private void DrawHumans(int selectedObjectId, SKCanvas canvas)
+    {
+        foreach (var entity in _snapshot.Humans)
+        {
+            var isSelected = entity.ObjectId == selectedObjectId;
+            var rect = ToScreenRect(entity.Rect);
+
+            SpritePainter.DrawHuman(canvas, rect, isSelected ? Brushes.SelectedHuman : Brushes.Human);
 
             if (isSelected)
-                DrawInfo(canvas, rect, entity.ObjectId);
+                DrawLabelAboveSprite(canvas, rect, SpritePainter.UpFactor(SpriteKind.Human), entity.ObjectId);
         }
+    }
+
+    /// <summary>Подпись — над верхом спрайта, а не над подошвой: иначе текст закрывал бы объект.</summary>
+    private void DrawLabelAboveSprite(SKCanvas canvas, SKRect ground, float upFactor, int objectId)
+    {
+        var top = ground.Bottom - ground.Height * upFactor;
+
+        DrawInfo(canvas, new SKRect(ground.MidX, top, ground.MidX, top), objectId);
+    }
+
+    private void DrawEntities(int selectedObjectId, SKCanvas canvas)
+    {
+        // Слои снизу вверх: земля и вода → маршруты → то, что стоит на земле → жители.
+        DrawWaterLayer(selectedObjectId, canvas);
+
+        if (DrawPaths)
+            DrawPathsLayer(selectedObjectId, canvas);
+
+        DrawProps(selectedObjectId, canvas);
+        DrawHumans(selectedObjectId, canvas);
     }
 
     protected virtual void DrawInfo(SKCanvas canvas, SKRect rect, int objectId)
@@ -358,7 +494,26 @@ public abstract class Renderer
     protected void DrawRect(SKCanvas canvas, ref SKRect rect, SKPaint brush)
     {
         ApplyZoomPan(ref rect);
+        DrawScreenRect(canvas, ref rect, brush);
+    }
 
+    /// <summary>Прямоугольник снапшота → пиксели картинки (масштаб, зум, панорама).</summary>
+    private SKRect ToScreenRect(RectI rect)
+    {
+        var screen = ToSKRect(rect);
+        ApplyRenderScale(ref screen);
+        ApplyZoomPan(ref screen);
+
+        return screen;
+    }
+
+    /// <summary>
+    /// Рисование прямоугольника, который уже в пикселях картинки. Фигура мельче пикселя
+    /// раздувается до одного пикселя и бледнеет: на общем виде озеро и русло иначе
+    /// пропадали бы совсем.
+    /// </summary>
+    private void DrawScreenRect(SKCanvas canvas, ref SKRect rect, SKPaint brush)
+    {
         if (rect.Right < 0 || rect.Left > Width || rect.Bottom < 0 || rect.Top > Height)
             return;
 

@@ -30,8 +30,9 @@ namespace Sim.Model;
 /// <c>new WorldSettings(..., RiverCurrent: true)</c> или флагом <c>--current</c>
 /// у десктопной оболочки. Вся логика сноса в ядре при этом остаётся рабочей.
 ///
-/// <see cref="Houses"/> — генерировать ли дома. В «обычном» мире приложения домов нет:
-/// жители просто гуляют (план тогда состоит из одних прогулок).
+/// Домов мир не генерирует: режим генерации один. Жители просто гуляют, ландшафт есть
+/// (план тогда состоит из одних прогулок, а ночуют они под кроной). Классы домов в ядре
+/// остались рабочими — их просто никто не ставит на карту.
 /// </summary>
 public record WorldSettings(
     int HumansCount = 10,
@@ -39,7 +40,6 @@ public record WorldSettings(
     int MapWidth = 2000,
     int MapHeight = 2000,
     bool RiverCurrent = false,
-    bool Houses = true,
     double StartHour = DayNight.START_HOUR,
     double StartSpeed = 1.0)
 {

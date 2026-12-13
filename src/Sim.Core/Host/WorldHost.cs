@@ -1,4 +1,4 @@
-using Microsoft.Extensions.Hosting;
+﻿using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
@@ -12,7 +12,6 @@ using Sim.Model;
 using Sim.Model.Entities;
 using Sim.Model.Generation;
 using Sim.Model.Objects;
-using Sim.Model.Objects.Buildings;
 using Sim.Model.Objects.Obstacles;
 
 namespace Sim.Host;
@@ -30,7 +29,6 @@ internal class WorldHost(
     ViewPreferences viewPreferences,
     HumanFactory humanFactory,
     ObstacleFactory obstacleFactory,
-    BuildingFactory buildingFactory,
     PathPlanner planner) : BackgroundService, IWorldHost
 {
     /// <summary>
@@ -266,7 +264,6 @@ internal class WorldHost(
             {PlannerInfo}
             Карта: {settings.MapWidth}×{settings.MapHeight} клеток
             Жителей: {world.Objects.Values.OfType<Human>().Count()}
-            Домов: {world.Objects.Values.OfType<House>().Count()}
             Течение реки: {(settings.RiverCurrent ? "вкл" : "выкл")}
             Препятствий: {_landscapeInfo}
             """;
@@ -470,14 +467,11 @@ internal class WorldHost(
     }
 
     /// <summary>
-    /// Порядок важен: сначала ландшафт, по нему — сетка проходимости (нужна, чтобы дома
-    /// и жители не появлялись в глубине озера или в камне), потом дома, снова сетка —
-    /// уже с домами, и только после этого жители.
+    /// Порядок важен: сначала ландшафт, по нему — сетка проходимости (нужна, чтобы жители
+    /// не появлялись в глубине озера или в камне), и только после этого жители.
     ///
-    /// Почему дома и жители разными проходами: сетка знала только про ландшафт, поэтому
-    /// житель мог встать вплотную к дому — в ту самую полосу зазора, которую поиск считает
-    /// непроходимой. Оттуда шагать некуда, и житель стоял у дома до конца мира
-    /// («застревают возле домов», 2026-12-01).
+    /// Режим генерации один: домов мир не ставит, жители гуляют и ночуют под кроной
+    /// (см. <see cref="Sim.Model.WorldSettings"/>).
     /// </summary>
     private void PlaceObjects()
     {
@@ -486,11 +480,7 @@ internal class WorldHost(
         terrain.Build();
         map.CanStand = terrain.IsPassable;
 
-        var residents = settings.Houses ? PlaceHouses() : PlaceHomeless();
-
-        terrain.Build();
-
-        PlaceResidents(residents);
+        PlaceResidents();
 
         entityBuilder.SelectedObjectId = -1;
         entityBuilder.WorldReady = true;
@@ -571,62 +561,27 @@ internal class WorldHost(
     private const int PLACE_ATTEMPTS = 12;
 
     /// <summary>
-    /// Дома вместе с их будущими жителями: дом ставим до пересчёта сетки, жителя — после,
-    /// иначе житель встанет в полосу зазора вокруг своего же дома (см. <see cref="PlaceObjects"/>).
+    /// Жители мира. Домов нет: житель гуляет, отдыхает и спит под кроной (см. <see cref="Human"/>),
+    /// так что ставить на карту нужно только его самого.
     /// </summary>
-    private List<(Human Human, House House)> PlaceHouses()
-    {
-        var residents = new List<(Human, House)>();
-
-        for (int i = 0; i < settings.HumansCount; ++i)
-        {
-            var human = humanFactory.Build();
-            var house = buildingFactory.BuildHouse();
-
-            house.AssignOwner(human);
-
-            if (!Place(house))
-                continue;
-
-            residents.Add((human, house));
-        }
-
-        return residents;
-    }
-
-    /// <summary>
-    /// «Обычный» мир: домов нет, жители просто гуляют. Дом им не нужен — план тогда
-    /// состоит из одних прогулок (см. <see cref="Plan"/>).
-    /// </summary>
-    private List<(Human Human, House House)> PlaceHomeless()
-    {
-        var residents = new List<(Human, House)>();
-
-        for (int i = 0; i < settings.HumansCount; ++i)
-            residents.Add((humanFactory.Build(), null));
-
-        return residents;
-    }
-
-    private void PlaceResidents(IReadOnlyList<(Human Human, House House)> residents)
+    private void PlaceResidents()
     {
         var humans = 0;
-        var houses = residents.Count(r => r.House is not null);
 
-        foreach (var (human, _) in residents)
+        for (int i = 0; i < settings.HumansCount; ++i)
         {
-            if (Place(human))
+            if (Place(humanFactory.Build()))
                 ++humans;
         }
 
         // Раньше единственным следом неудачной расстановки были LogError в файле: если
         // жители не вставали, мир выглядел пустым, и понять это из UI было нельзя.
         if (humans < settings.HumansCount)
-            logger.LogWarning("Жители: поставлено {Placed} из {Requested}, домов {Houses}",
-                humans, settings.HumansCount, houses);
+            logger.LogWarning("Жители: поставлено {Placed} из {Requested}",
+                humans, settings.HumansCount);
         else
-            logger.LogInformation("Жители: поставлено {Placed} из {Requested}, домов {Houses}",
-                humans, settings.HumansCount, houses);
+            logger.LogInformation("Жители: поставлено {Placed} из {Requested}",
+                humans, settings.HumansCount);
     }
 
     /// <summary>

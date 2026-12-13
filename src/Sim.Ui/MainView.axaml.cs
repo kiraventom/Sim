@@ -58,15 +58,14 @@ public partial class MainView : UserControl
     private const int DefaultSizeIndex = 0;
 
     /// <summary>
-    /// «Обычный» мир: готовый, без настроек — 2000×2000 (200 × 200 м), 20 жителей,
-    /// ландшафт есть, домов нет. С него приложение и стартует.
+    /// Стартовый мир: 2000×2000 (200 × 200 м), 20 жителей, ландшафт есть, домов нет —
+    /// режим генерации один (см. <see cref="WorldSettings"/>). С него приложение и стартует.
     /// </summary>
     public static WorldSettings NormalSettings => new(
         HumansCount: 20,
         ObstaclesCount: DefaultObstacles,
         MapWidth: 2000,
-        MapHeight: 2000,
-        Houses: false);
+        MapHeight: 2000);
 
     /// <summary>Радиус попадания пальцем: на телефоне объект сам по себе мельче подушечки.</summary>
     private const double TapToleranceDip = 18;
@@ -75,9 +74,6 @@ public partial class MainView : UserControl
     private const double DragThresholdPixels = 10;
 
     private WorldSettings _settings = NormalSettings;
-
-    /// <summary>Что выбрано в окне нового мира: false — «обычный», true — «настраиваемый».</summary>
-    private bool _customWorld;
 
     private ZoomCalculator ZoomCalc;
     private PanCalculator PanCalc;
@@ -582,19 +578,31 @@ public partial class MainView : UserControl
         var scaleY = (float)MapRenderer.Height / Math.Max(1, WorldHost.WorldSize.Height);
         var tolerance = (float)(TapToleranceDip * PixelsPerDip);
 
-        if (NearestUnderTap(tap, tolerance, _snapshot.Humans.Select(h => (h.ObjectId, h.Rect)), scaleX, scaleY, zoom, pan, out id))
+        // Спрайт стоит на земле и уходит вверх, поэтому ловить надо и над подошвой —
+        // но не ниже её: иначе палец ниже объекта выбирал бы его же.
+        if (NearestUnderTap(tap, tolerance, WithUp(_snapshot.Humans.Select(h => (h.ObjectId, h.Rect)), SpritePainter.UpFactor(SpriteKind.Human)), scaleX, scaleY, zoom, pan, out id))
             return true;
 
-        if (NearestUnderTap(tap, tolerance, _snapshot.Buildings.Select(b => (b.ObjectId, b.Rect)), scaleX, scaleY, zoom, pan, out id))
+        if (NearestUnderTap(tap, tolerance, WithUp(_snapshot.Buildings.Select(b => (b.ObjectId, b.Rect)), SpritePainter.UpFactor(SpriteKind.House)), scaleX, scaleY, zoom, pan, out id))
             return true;
 
-        return NearestUnderTap(tap, tolerance, _snapshot.Obstacles.Select(o => (o.ObjectId, o.Rect)), scaleX, scaleY, zoom, pan, out id);
+        return NearestUnderTap(tap, tolerance,
+            _snapshot.Obstacles.Select(o => (o.ObjectId, o.Rect, SpritePainter.UpFactor(o.Kind))),
+            scaleX, scaleY, zoom, pan, out id);
+    }
+
+    /// <summary>Одинаковое расширение вверх для всех объектов группы (жители, дома).</summary>
+    private static IEnumerable<(int Id, Sim.Geometry.RectI Rect, float Up)> WithUp(
+        IEnumerable<(int Id, Sim.Geometry.RectI Rect)> items, float up)
+    {
+        foreach (var (itemId, rect) in items)
+            yield return (itemId, rect, up);
     }
 
     private static bool NearestUnderTap(
         SKPoint tap,
         float tolerance,
-        IEnumerable<(int Id, Sim.Geometry.RectI Rect)> items,
+        IEnumerable<(int Id, Sim.Geometry.RectI Rect, float Up)> items,
         float scaleX,
         float scaleY,
         float zoom,
@@ -604,10 +612,10 @@ public partial class MainView : UserControl
         id = -1;
         var best = tolerance;
 
-        foreach (var (objectId, rect) in items)
+        foreach (var (objectId, rect, up) in items)
         {
             var left = rect.Left * scaleX * zoom - pan.X;
-            var top = rect.Top * scaleY * zoom - pan.Y;
+            var top = rect.Top * scaleY * zoom - pan.Y - rect.Height * up * scaleY * zoom;
             var right = rect.Right * scaleX * zoom - pan.X;
             var bottom = rect.Bottom * scaleY * zoom - pan.Y;
 
@@ -761,42 +769,20 @@ public partial class MainView : UserControl
         ObstaclesBox.IsChecked = _settings.ObstaclesCount > 0;
         SeedBox.Text = string.Empty;
 
-        NormalWorldRadio.IsChecked = !_customWorld;
-        CustomWorldRadio.IsChecked = _customWorld;
-        UpdateWorldMode();
-
         NewWorldErrorText.IsVisible = false;
         NewWorldPanel.IsVisible = true;
     }
 
     private void OnNewWorldCancel(object sender, RoutedEventArgs e) => NewWorldPanel.IsVisible = false;
 
-    /// <summary>Переключение «обычный / настраиваемый»: у обычного настраивать нечего.</summary>
-    private void OnWorldModeChanged(object sender, RoutedEventArgs e) => UpdateWorldMode();
-
-    private void UpdateWorldMode()
-    {
-        // Checked срабатывает ещё внутри InitializeComponent, когда поля окна
-        // (они объявлены ниже радиокнопки) ещё не созданы
-        if (CustomWorldRadio is null || CustomWorldSettings is null || NormalWorldHint is null)
-            return;
-
-        var custom = CustomWorldRadio.IsChecked == true;
-
-        CustomWorldSettings.IsVisible = custom;
-        NormalWorldHint.IsVisible = !custom;
-    }
-
     private void OnNewWorldCreate(object sender, RoutedEventArgs e)
     {
-        var custom = CustomWorldRadio.IsChecked == true;
-
         WorldSettings settings;
         int? seed = null;
 
         try
         {
-            settings = ReadSettings(custom, out seed);
+            settings = ReadSettings(out seed);
         }
         catch (Exception exception)
         {
@@ -810,7 +796,6 @@ public partial class MainView : UserControl
             // а окно нового мира — оверлей поверх всей раскладки. Пусть к моменту замера
             // на экране уже будет то, что останется после закрытия.
             NewWorldPanel.IsVisible = false;
-            _customWorld = custom;
 
             RestartWorld(settings, seed);
         }
@@ -822,12 +807,11 @@ public partial class MainView : UserControl
     }
 
     /// <summary>
-    /// Настройки из полей окна. Размер мира и число жителей — общие для обоих видов;
-    /// разница только в том, что «обычный» готовый мир без домов, а «настраиваемый»
-    /// получает дома, выбор препятствий и сид.
+    /// Настройки из полей окна: режим генерации один, поэтому всё, что в окне есть, —
+    /// это настройки одного и того же мира (размер, жители, ландшафт, сид).
     /// Исключение — сообщение, которое можно показать в окне.
     /// </summary>
-    private WorldSettings ReadSettings(bool custom, out int? seed)
+    private WorldSettings ReadSettings(out int? seed)
     {
         int side;
         int humans;
@@ -839,8 +823,8 @@ public partial class MainView : UserControl
             side = MapSides[sizeIndex];
             humans = (int)Math.Clamp(HumansBox.Value ?? 20m, 1m, 200m);
 
-            // «обычный» мир всегда с ландшафтом: это готовый мир для гуляния, а не пустой полигон
-            obstacles = custom && ObstaclesBox.IsChecked != true ? 0 : DefaultObstacles;
+            // ландшафт можно выключить — получается пустой полигон для pathfinding
+            obstacles = ObstaclesBox.IsChecked == true ? DefaultObstacles : 0;
         }
         catch (Exception exception)
         {
@@ -848,10 +832,9 @@ public partial class MainView : UserControl
         }
 
         // сид: пусто — случайный. Без явного сида новый мир каждый раз другой.
-        // У «обычного» мира поля сида нет — там всегда случайный.
         seed = null;
 
-        if (custom && !string.IsNullOrWhiteSpace(SeedBox.Text))
+        if (!string.IsNullOrWhiteSpace(SeedBox.Text))
         {
             if (!int.TryParse(SeedBox.Text.Trim(), out var parsedSeed))
                 throw new InvalidOperationException("Сид должен быть целым числом (или пустым — тогда случайный).");
@@ -859,7 +842,7 @@ public partial class MainView : UserControl
             seed = parsedSeed;
         }
 
-        return new WorldSettings(humans, obstacles, side, side, Houses: custom);
+        return new WorldSettings(humans, obstacles, side, side);
     }
 
     private void ShowNewWorldError(string message)
