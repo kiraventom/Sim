@@ -226,6 +226,8 @@ public static class Program
         var walker = startSnapshot.Humans.First();
         Check(view.WorldHostForTests.GetInfo(walker.ObjectId).Contains("Сейчас: гуляет"),
             "без дома житель просто гуляет");
+        Check(startSnapshot.Humans.All(h => !h.IsLying),
+            $"на старте дня жители стоят, а не лежат: лежащих {startSnapshot.Humans.Count(h => h.IsLying)}");
 
         // 1. Пауза: карта замирает
         pause.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -926,6 +928,13 @@ public static class Program
 
         Check(resting, $"при усталости 100 % житель останавливается отдохнуть (сейчас «{human.CurrentTaskTitle}»)");
 
+        // поза едет в снапшоте: на карте отдыхающий лежит, а не стоит (SpritePainter)
+        var restSnapshot = new EntitySnapshot();
+        worldHost.UpdateSnapshot(restSnapshot);
+
+        Check(restSnapshot.Humans.FirstOrDefault(h => h.ObjectId == humanId).IsLying,
+            "отдыхающий житель помечен лежащим — спрайт повернётся на бок");
+
         var fatigueAtRest = human.Fatigue;
 
         for (var tick = 0; tick < 600; ++tick)
@@ -1026,6 +1035,12 @@ public static class Program
         Check(asleep, $"ночью житель лёг спать (сейчас «{human.CurrentTaskTitle}»)");
         Check(human.IsOutside, "житель без дома: спит под кроной, а не в помещении");
 
+        var sleepSnapshot = new EntitySnapshot();
+        worldHost.UpdateSnapshot(sleepSnapshot);
+
+        Check(sleepSnapshot.Humans.FirstOrDefault(h => h.ObjectId == humanId).IsLying,
+            "спящий житель помечен лежащим — спрайт повернётся на бок");
+
         var thirstBefore = human.Thirst;
         var fatigueBefore = human.Fatigue;
 
@@ -1092,9 +1107,13 @@ public static class Program
     /// <summary>Сколько раз бросаем место под кроной в проверке геометрии.</summary>
     private const int CROWN_BED_DRAWS = 40;
 
+    /// <summary>Дальше этого от основания ствола (в долях ширины кроны) место уже не «у ствола».</summary>
+    private const double FAR_FROM_TRUNK = 0.35;
+
     /// <summary>
-    /// Место под кроной: случайное (двое под одним деревом не ложатся пиксель в пиксель),
-    /// не у края кроны и всегда проходимое.
+    /// Место под кроной: у основания ствола (спрайт рисует дерево стоящим на земле, и крона
+    /// ушла вверх по экрану — «под ней» теперь только основание), случайное (двое под одним
+    /// деревом не ложатся пиксель в пиксель) и всегда проходимое.
     /// </summary>
     private static void CheckCrownBedPoints(World world, Map map, TerrainGrid terrain, Point from)
     {
@@ -1116,17 +1135,20 @@ public static class Program
         var distinct = points.Distinct().Count();
         var underCrown = points.Count(point => IsUnderCrown(map, point));
         var passable = points.Count(point => terrain.IsPassable(point));
-        var shares = points.Select(point => CrownRadiusShare(map, point)).Where(share => share >= 0).Order().ToList();
-        var median = shares[shares.Count / 2];
-        var nearEdge = shares.Count(share => share > 0.85);
 
-        Results.Add($"место под кроной за {CROWN_BED_DRAWS} броска: разных точек {distinct}, радиус от ствола (доля полуширины): медиана {median:0.00}, у края (>0.85) {nearEdge}");
+        // удаление от основания ствола — в долях ширины кроны: у новой полосы оно мало
+        // (сотые), у старого «где попало под кроной» доходило до половины
+        var bases = points.Select(point => TrunkBaseShare(map, point)).Where(share => share >= 0).Order().ToList();
+        var median = bases[bases.Count / 2];
+        var far = bases.Count(share => share > FAR_FROM_TRUNK);
+
+        Results.Add($"место под кроной за {CROWN_BED_DRAWS} броска: разных точек {distinct}, от основания ствола (доля ширины кроны): медиана {median:0.00}, дальше {FAR_FROM_TRUNK:0.00} — {far}");
 
         Check(distinct > CROWN_BED_DRAWS * 0.9, $"место под кроной случайное, а не одно на всех: {distinct} разных точек из {CROWN_BED_DRAWS}");
         Check(underCrown == points.Count, $"все точки сна — под кроной: {underCrown} из {points.Count}");
         Check(passable == points.Count, $"все точки сна проходимы: {passable} из {points.Count}");
-        Check(median < 0.8, $"точки сна тянутся к стволу, а не к краю кроны: медиана {median:0.00} полуширины");
-        Check(nearEdge < CROWN_BED_DRAWS / 4, $"у самого края кроны ложатся редко: {nearEdge} из {CROWN_BED_DRAWS}");
+        Check(median < FAR_FROM_TRUNK / 2, $"точки сна — у основания ствола: медиана {median:0.00} ширины кроны");
+        Check(far == 0, $"под кроной в стороне от ствола не ложатся: {far} из {CROWN_BED_DRAWS}");
     }
 
     /// <summary>
@@ -1230,17 +1252,15 @@ public static class Program
     }
 
     /// <summary>
-    /// Насколько точка удалена от ствола: 0 — центр кроны (там ствол), 1 — её край.
-    /// −1, если точка не под кроной.
+    /// Насколько точка удалена от основания ствола — нижнего края прямоугольника дерева,
+    /// где спрайт ставит ствол на землю — в долях ширины кроны. −1, если точка не под кроной.
     /// </summary>
-    private static double CrownRadiusShare(Map map, Point point)
+    private static double TrunkBaseShare(Map map, Point point)
     {
         foreach (var crown in FindCrowns(map, point))
         {
-            var radius = crown.Width / 2;
-
-            if (radius > 0)
-                return (point - crown.Center).Length / radius;
+            if (crown.Width > 0)
+                return (point - new Point(crown.Center.X, crown.Bottom)).Length / crown.Width;
         }
 
         return -1;

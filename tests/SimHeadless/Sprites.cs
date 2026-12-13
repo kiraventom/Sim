@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using SkiaSharp;
 using Sim.View;
 
@@ -35,6 +36,9 @@ internal static class Sprites
     private static readonly SKPaint Ink = new() { Color = new SKColor(0xF0, 0xF0, 0xF0), IsAntialias = true };
     private static readonly SKPaint Dim = new() { Color = new SKColor(0x8E, 0x8E, 0x8E), IsAntialias = true };
     private static readonly SKPaint GroundLine = new() { Color = new SKColor(0x3C, 0x3C, 0x3C) };
+
+    /// <summary>Сколько отдыхающих на сцене лежат у стволов.</summary>
+    private const int SLEEPERS = 4;
 
     /// <summary>Пикселей на метр при данном зуме.</summary>
     private static double PixelsPerMeter(float zoom) => PhonePixels / MapMeters * zoom;
@@ -73,10 +77,14 @@ internal static class Sprites
         return System.IO.Path.Combine(directory, name + "-scene" + extension);
     }
 
-    // --- лист с четырьмя элементами ------------------------------------------
+    // --- лист с элементами мира (стоящими и лежащими) -------------------------
 
-    /// <summary>Что за элемент: подпись, размер и в каких зумах его показывать.</summary>
-    private readonly record struct Row(string Name, string Note, double Meters, float[] Zooms, SpriteKind Kind);
+    /// <summary>
+    /// Что за элемент: подпись, размер, в каких зумах его показывать и лежит ли он
+    /// (для жителя: отдых и сон — это поворот на бок).
+    /// </summary>
+    private readonly record struct Row(
+        string Name, string Note, double Meters, float[] Zooms, SpriteKind Kind, bool Lying = false);
 
     private static SKBitmap Sheet()
     {
@@ -86,6 +94,7 @@ internal static class Sprites
             new Row("камень", "валун 1 м", 1.0, [1f, 8f, 30f], SpriteKind.Rock),
             new Row("дом", "10 × 10 м", 10.0, [1f, 2f, 3f], SpriteKind.House),
             new Row("житель", "0,5 м в плане", 0.5, [4f, 16f, 30f], SpriteKind.Human),
+            new Row("житель лёжа", "отдых и сон: поворот на бок вокруг подошвы", 0.5, [4f, 16f, 30f], SpriteKind.Human, true),
         };
 
         const int width = 1060;
@@ -100,7 +109,7 @@ internal static class Sprites
         for (int i = 0; i < rows.Length; ++i)
         {
             var widest = rows[i].Meters * PixelsPerMeter(rows[i].Zooms[^1]);
-            heights[i] = (int)(widest * SpritePainter.UpFactor(rows[i].Kind)) + 96;
+            heights[i] = (int)(widest * SpritePainter.UpFactor(rows[i].Kind, rows[i].Lying)) + 96;
             total += heights[i];
         }
 
@@ -121,7 +130,7 @@ internal static class Sprites
 
             DrawText(canvas, row.Name, 20, top + 26, NameFont, Ink);
             DrawText(canvas, row.Note, 20, top + 46, CaptionFont, Dim);
-            DrawText(canvas, $"зон: {SpritePainter.UpFactor(row.Kind):0.##} высоты", 20, top + 64, CaptionFont, Dim);
+            DrawText(canvas, $"зон: {SpritePainter.UpFactor(row.Kind, row.Lying):0.##} высоты", 20, top + 64, CaptionFont, Dim);
 
             for (int c = 0; c < row.Zooms.Length; ++c)
             {
@@ -136,7 +145,7 @@ internal static class Sprites
 
                 var ground = new SKRect(centerX - pixels / 2, groundY - pixels, centerX + pixels / 2, groundY);
 
-                DrawElement(canvas, row.Kind, ground, 7);
+                DrawElement(canvas, row.Kind, ground, 7, row.Lying);
 
                 DrawText(canvas, $"{pixels:0} px", centerX - 16, groundY + 18, CaptionFont, Dim);
             }
@@ -233,16 +242,44 @@ internal static class Sprites
         // порядок как на карте: земля → дальние объекты → ближние → жители поверх
         props.Sort((a, b) => a.Depth.CompareTo(b.Depth));
 
+        // отдыхающие у стволов: место сна и отдыха — у самого основания ствола, враскидку
+        // влево и вправо от него, чтобы двое под одним деревом не легли друг на друга.
+        // Берём только деревья переднего края рощи: в глубине основание ствола закрыто
+        // кронами соседей, и житель выглядел бы лежащим на кроне.
+        var trees = props.Where(prop => prop.Kind == SpriteKind.Tree).ToList();
+        var sleepers = new List<SKRect>();
+        var nearer = new List<SKRect>();
+        var sleeperSize = (float)(0.5 * pixelsPerMeter);
+
+        for (int i = trees.Count - 1; i >= 0 && sleepers.Count < SLEEPERS; --i)
+        {
+            var ground = trees[i].Ground;
+            var basePoint = new SKPoint(ground.MidX, ground.Bottom);
+
+            if (!nearer.Any(crown => crown.Contains(basePoint)))
+            {
+                var x = ground.MidX + (sleepers.Count % 2 == 0 ? -1 : 1) * ground.Width * 0.18f;
+                var y = ground.Bottom;
+
+                sleepers.Add(new SKRect(x - sleeperSize / 2, y - sleeperSize, x + sleeperSize / 2, y));
+            }
+
+            nearer.Add(CrownBounds(ground));
+        }
+
         foreach (var prop in props)
             DrawElement(canvas, prop.Kind, prop.Ground, prop.Ground.MidX.GetHashCode());
 
         foreach (var human in humans)
             SpritePainter.DrawHuman(canvas, human, Brushes.Human);
 
+        for (int i = 0; i < sleepers.Count; ++i)
+            SpritePainter.DrawHuman(canvas, sleepers[i], Brushes.Human, lying: true, id: i + 3);
+
         using (var tint = new SKPaint { Color = DayTint })
             canvas.DrawRect(new SKRect(0, 0, width, height), tint);
 
-        DrawText(canvas, "роща, камни, дома и жители — 12 px на метр (телефон, зум ≈ ×2)", 16, height - 18, CaptionFont, Ink);
+        DrawText(canvas, "роща, камни, дома и жители — 12 px на метр (телефон, зум ≈ ×2); у стволов лежат отдыхающие", 16, height - 18, CaptionFont, Ink);
 
         return bitmap;
     }
@@ -259,7 +296,14 @@ internal static class Sprites
         return false;
     }
 
-    private static void DrawElement(SKCanvas canvas, SpriteKind kind, SKRect ground, int id)
+    /// <summary>Габарит нарисованной кроны: она растёт вверх от подошвы, а не лежит на земле.</summary>
+    private static SKRect CrownBounds(SKRect ground) => new(
+        ground.MidX - ground.Width * 0.63f,
+        ground.Bottom - ground.Height * 1.45f,
+        ground.MidX + ground.Width * 0.63f,
+        ground.Bottom - ground.Height * 0.30f);
+
+    private static void DrawElement(SKCanvas canvas, SpriteKind kind, SKRect ground, int id, bool lying = false)
     {
         switch (kind)
         {
@@ -276,7 +320,7 @@ internal static class Sprites
                 break;
 
             case SpriteKind.Human:
-                SpritePainter.DrawHuman(canvas, ground, Brushes.Human);
+                SpritePainter.DrawHuman(canvas, ground, Brushes.Human, lying, id);
                 break;
         }
     }

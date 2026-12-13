@@ -82,10 +82,11 @@ internal class EntityBuilder
                 continue;
 
             var absRect = rect.ToEntityRect(settings);
+            var lying = IsLying(human);
 
             if (human.Path is Path path)
             {
-                snapshot.Add(new HumanEntity(human.Id, absRect, human.Name));
+                snapshot.Add(new HumanEntity(human.Id, absRect, human.Name, lying));
 
                 // траектории можно выключить кнопкой: тогда их и не собираем — на большой
                 // карте сегментов маршрутов сотни, и строить их в каждом кадре впустую обидно
@@ -96,12 +97,19 @@ internal class EntityBuilder
             {
                 // отдыхающего дома не рисуем: его прямоугольник стоит у стены, внутри дома
                 // он не влезает (дом непроходим) — на карте он был бы точкой у порога
-                snapshot.Add(new HumanEntity(human.Id, absRect, human.Name));
+                snapshot.Add(new HumanEntity(human.Id, absRect, human.Name, lying));
             }
         }
 
         return snapshot;
     }
+
+    /// <summary>
+    /// Лежит ли житель на карте: отдых и сон — это лежачая поза, а дорога к постели — ещё нет
+    /// (в пути активность <c>Walking</c>, хотя задача уже «отдых» или «сон»).
+    /// </summary>
+    private static bool IsLying(Human human) =>
+        human.Activity is HumanActivity.Resting or HumanActivity.Sleeping;
 
     /// <summary>
     /// Собрать неподвижное и список подвижных. Пересобирается, когда меняется состав карты

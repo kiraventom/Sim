@@ -447,7 +447,8 @@ public abstract class Renderer
 
     /// <summary>
     /// Жители — поверх всего: под кроной человека иначе не видно, а именно за ними и следят.
-    /// Фигура у жителя одна и та же, меняется только цвет (выбранный — светлее).
+    /// Фигура у жителя одна и та же, меняется только цвет (выбранный — светлее);
+    /// отдыхающий или спящий лежит, а не стоит (см. <see cref="SpritePainter.DrawHuman"/>).
     /// </summary>
     private void DrawHumans(int selectedObjectId, SKCanvas canvas)
     {
@@ -456,10 +457,13 @@ public abstract class Renderer
             var isSelected = entity.ObjectId == selectedObjectId;
             var rect = ToScreenRect(entity.Rect);
 
-            SpritePainter.DrawHuman(canvas, rect, isSelected ? Brushes.SelectedHuman : Brushes.Human);
+            SpritePainter.DrawHuman(canvas, rect,
+                isSelected ? Brushes.SelectedHuman : Brushes.Human,
+                entity.IsLying, entity.ObjectId);
 
             if (isSelected)
-                DrawLabelAboveSprite(canvas, rect, SpritePainter.UpFactor(SpriteKind.Human), entity.ObjectId);
+                DrawLabelAboveSprite(canvas, rect,
+                    SpritePainter.UpFactor(SpriteKind.Human, entity.IsLying), entity.ObjectId);
         }
     }
 

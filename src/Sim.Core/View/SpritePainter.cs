@@ -58,16 +58,27 @@ public static class SpritePainter
     private const float HouseHeight = 1.30f;
     private const float HumanHeight = 2.80f;
 
+    /// <summary>Полуширина фигуры жителя: на столько тело приподнято над землёй, когда лежит.</summary>
+    private const float HumanHalfThickness = 0.30f;
+
+    /// <summary>
+    /// Насколько лежащий житель выше подошвы: он повёрнут на бок, и над землёй остаётся
+    /// только толщина тела. По этому числу UI расширяет вверх область тапа: по лежащему
+    /// незачем целиться высоко.
+    /// </summary>
+    private const float HumanLyingHeight = HumanHalfThickness;
+
     /// <summary>
     /// Насколько спрайт высок в долях размера объекта — по этому UI расширяет область тапа
     /// вверх: пальцем попадают по нарисованному, а не по подошве.
+    /// <paramref name="lying" /> — отдыхающий или спящий житель: он лежит, а не стоит.
     /// </summary>
-    public static float UpFactor(SpriteKind kind) => kind switch
+    public static float UpFactor(SpriteKind kind, bool lying = false) => kind switch
     {
         SpriteKind.Tree => TreeHeight,
         SpriteKind.Rock => RockHeight,
         SpriteKind.House => HouseHeight,
-        SpriteKind.Human => HumanHeight,
+        SpriteKind.Human => lying ? HumanLyingHeight : HumanHeight,
         _ => 0f,
     };
 
@@ -161,7 +172,12 @@ public static class SpritePainter
     }
 
     /// <summary>Житель: голова, плечи, руки и ноги одним силуэтом.</summary>
-    public static void DrawHuman(SKCanvas canvas, SKRect ground, SKPaint body)
+    /// <param name="lying">
+    /// Отдыхает или спит — фигура кладётся на бок: поворот вокруг подошвы, так что тело
+    /// ложится на землю, а не уходит вверх по экрану (см. <see cref="DrawLyingHuman"/>).
+    /// </param>
+    /// <param name="id">Номер жителя: по нему выбирается, в какую сторону он лежит.</param>
+    public static void DrawHuman(SKCanvas canvas, SKRect ground, SKPaint body, bool lying = false, int id = 0)
     {
         var size = ground.Width;
 
@@ -170,11 +186,35 @@ public static class SpritePainter
 
         if (size < MinSizePixels)
         {
-            DrawDot(canvas, ground, body, HumanHeight * 0.75f);
+            DrawDot(canvas, ground, body, (lying ? HumanLyingHeight : HumanHeight) * 0.75f);
+            return;
+        }
+
+        if (lying)
+        {
+            DrawLyingHuman(canvas, ground, body, id);
             return;
         }
 
         Draw(canvas, Human, size, ground.MidX, ground.Bottom, body);
+    }
+
+    /// <summary>
+    /// Лежащий житель: та же фигура, повёрнутая на бок вокруг подошвы. Голова уходит влево
+    /// или вправо (по id, чтобы все не лежали в одну сторону), а тело приподнято над линией
+    /// земли на свою полуширину — иначе нижняя половина утонула бы в земле.
+    /// </summary>
+    private static void DrawLyingHuman(SKCanvas canvas, SKRect ground, SKPaint body, int id)
+    {
+        var size = ground.Width;
+
+        canvas.Save();
+        canvas.Translate(ground.MidX, ground.Bottom);
+        canvas.Scale(size, size);
+        canvas.Translate(0f, -HumanHalfThickness);
+        canvas.RotateDegrees(VariantOf(id, 2) == 0 ? 90f : -90f);
+        canvas.DrawPath(Human, body);
+        canvas.Restore();
     }
 
     // --- рисование -----------------------------------------------------------

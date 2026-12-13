@@ -131,10 +131,9 @@ internal class World
     /// Место сна/отдыха под деревом для жителя без дома.
     ///
     /// Дерево — это крона (крупная, 3–5 м в радиусе) плюс ствол в её центре: ствол
-    /// непроходим, крона нет, поэтому место берётся внутри кроны, но в обход ствола
-    /// с зазором. Точка внутри кроны — случайная и с перекосом к стволу: раньше бралась
-    /// ближайшая к жителю точка кроны, то есть её край, и все, кто подходил с одной
-    /// стороны, ложились пиксель в пиксель на одном месте.
+    /// непроходим, крона нет. Спрайты рисуют дерево стоящим на земле: ствол касается земли
+    /// у нижнего края прямоугольника, а крона уходит вверх по экрану. Поэтому «под кроной»
+    /// теперь не вся её площадь, а полоса у основания ствола (см. <see cref="CrownBedPointIn"/>).
     ///
     /// Дерево выбирается среди ближних, но свободные (под которыми никого нет) в приоритете:
     /// у жителей без дома крона — общая спальня, и лежать под деревом, где уже устроились,
@@ -209,11 +208,20 @@ internal class World
     /// <summary>Сколько крон пробуем, прежде чем сказать «под деревом лечь негде».</summary>
     private const int CROWN_PICKS = 3;
 
-    /// <summary>Сколько раз бросаем точку под кроной, прежде чем сдаться.</summary>
+    /// <summary>Сколько раз бросаем место у ствола, прежде чем прочёсывать крону кольцами.</summary>
     private const int BED_ATTEMPTS = 16;
 
-    /// <summary>На сколько шагов бьём луч от ствола к краю кроны, когда ищем, где житель помещается.</summary>
-    private const int CROWN_FIT_STEPS = 16;
+    /// <summary>Насколько место может уйти вдоль основания ствола — в долях ширины кроны в обе стороны.</summary>
+    private const double BED_SPREAD_ALONG = 0.35;
+
+    /// <summary>Насколько место может уйти вглубь кроны от основания — в долях её высоты.</summary>
+    private const double BED_SPREAD_UP = 0.12;
+
+    /// <summary>Сколько колец прочёсываем от основания ствола, если у самого ствола места нет.</summary>
+    private const int BED_RINGS = 8;
+
+    /// <summary>Сколько направлений проверяем в каждом кольце.</summary>
+    private const int BED_DIRECTIONS = 16;
 
     /// <summary>Кроны-кандидаты текущего выбора (переиспользуется, чтобы не мусорить в тике).</summary>
     private readonly List<(Rect Crown, double Distance)> _crowns = [];
@@ -312,65 +320,64 @@ internal class World
     }
 
     /// <summary>
-    /// Точка внутри кроны: случайная, но ближе к стволу, а не у края.
+    /// Место у основания ствола: на экране ствол касается земли у нижнего края дерева,
+    /// поэтому житель ложится в полосу вдоль этого края — врозь, но у самого ствола.
     ///
-    /// По случайному лучу от ствола наружу находим первое место, где житель помещается
-    /// (ствол с зазором занимает центр кроны, и вплотную к нему не встать), и бросаем точку
-    /// в остатке луча с перекосом к стволу: квадрат равномерного числа даёт медиану в четверти
-    /// кольца, а край кроны остаётся достижимым, но редким. Раньше бралась ближайшая к жителю
-    /// точка кроны — то есть её край, и все, кто подходил с одной стороны, ложились пиксель
-    /// в пиксель на одном месте.
+    /// Раньше точка бралась внутри всей кроны с перекосом к её центру: пока дерево рисовалось
+    /// сверху прямоугольником, это и было «под кроной». Со спрайтами крона ушла вверх по
+    /// экрану, и под ней читается только основание ствола.
     /// </summary>
     private Point CrownBedPointIn(Rect crown)
     {
         var human = Settings.CellsSize(Human.SIZE_CELLS);
-        var halfWidth = crown.Width / 2 - human.Width / 2;
-        var halfHeight = crown.Height / 2 - human.Height / 2;
 
-        if (halfWidth <= 0 || halfHeight <= 0)
+        if (crown.Width <= human.Width || crown.Height <= human.Height)
             return Point.INVALID;
+
+        // низ прямоугольника — линия земли, на которой стоит ствол. Житель встаёт подошвой
+        // на неё же, поэтому его центр — на полчеловека выше
+        var foot = new Point(crown.Center.X, crown.Bottom - human.Height / 2);
 
         for (int attempt = 0; attempt < BED_ATTEMPTS; ++attempt)
         {
-            var angle = RND.Double(0, Math.PI * 2);
-            var direction = new Point(Math.Cos(angle), Math.Sin(angle));
-
-            var closest = NearestFittingShare(crown, direction, halfWidth, halfHeight, human);
-
-            // на этом луче не помещается нигде вплоть до края кроны — берём другой луч
-            if (closest >= 1.0)
-                continue;
-
-            var share = closest + (1.0 - closest) * RND.Double() * RND.Double();
-            var point = CrownPoint(crown, direction, share, halfWidth, halfHeight);
+            var point = new Point(
+                foot.X + (RND.Double() - 0.5) * crown.Width * BED_SPREAD_ALONG,
+                foot.Y - RND.Double() * crown.Height * BED_SPREAD_UP);
 
             if (Terrain.IsPassable(new Rect(point, human)))
                 return point;
         }
 
-        return Point.INVALID;
+        // у основания места нет (ствол с зазором или соседнее дерево вплотную) — прочёсываем
+        // крону кольцами от основания: жителю важнее где-то лечь, чем не лечь вовсе
+        return NearestBedPoint(crown, foot, human);
     }
 
-    /// <summary>Точка на луче из центра кроны: <paramref name="share" /> 0 — ствол, 1 — край кроны.</summary>
-    private static Point CrownPoint(Rect crown, Point direction, double share, double halfWidth, double halfHeight) =>
-        crown.Center + new Point(direction.X * share * halfWidth, direction.Y * share * halfHeight);
-
     /// <summary>
-    /// Насколько близко к стволу по этому лучу житель помещается: идём от центра наружу
-    /// шагами в 1/16 полуширины. Возвращает 1.0, если не помещается нигде до края кроны.
+    /// Ближайшее к основанию ствола проходимое место. Нужно только когда полоса у самого
+    /// ствола занята: точка тогда может оказаться и выше по кроне — середина дерева всё ещё
+    /// читается как «под ним», а не «в чистом поле».
     /// </summary>
-    private double NearestFittingShare(Rect crown, Point direction, double halfWidth, double halfHeight, Size human)
+    private Point NearestBedPoint(Rect crown, Point foot, Size human)
     {
-        for (int step = 1; step <= CROWN_FIT_STEPS; ++step)
-        {
-            var share = step / (double)CROWN_FIT_STEPS;
-            var point = CrownPoint(crown, direction, share, halfWidth, halfHeight);
+        var step = Math.Max(human.Width, crown.Width / (2.0 * BED_RINGS));
 
-            if (Terrain.IsPassable(new Rect(point, human)))
-                return share;
+        for (int ring = 1; ring <= BED_RINGS; ++ring)
+        {
+            for (int i = 0; i < BED_DIRECTIONS; ++i)
+            {
+                var angle = Math.PI * 2 * i / BED_DIRECTIONS;
+                var point = foot + new Point(Math.Cos(angle) * step * ring, Math.Sin(angle) * step * ring);
+
+                if (!crown.Contains(point))
+                    continue;
+
+                if (Terrain.IsPassable(new Rect(point, human)))
+                    return point;
+            }
         }
 
-        return 1.0;
+        return Point.INVALID;
     }
 }
 

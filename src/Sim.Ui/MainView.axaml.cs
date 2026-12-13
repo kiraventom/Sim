@@ -579,8 +579,11 @@ public partial class MainView : UserControl
         var tolerance = (float)(TapToleranceDip * PixelsPerDip);
 
         // Спрайт стоит на земле и уходит вверх, поэтому ловить надо и над подошвой —
-        // но не ниже её: иначе палец ниже объекта выбирал бы его же.
-        if (NearestUnderTap(tap, tolerance, WithUp(_snapshot.Humans.Select(h => (h.ObjectId, h.Rect)), SpritePainter.UpFactor(SpriteKind.Human)), scaleX, scaleY, zoom, pan, out id))
+        // но не ниже её: иначе палец ниже объекта выбирал бы его же. Лежащий житель
+        // (отдых, сон) вверх не уходит: у него область тапа ниже.
+        if (NearestUnderTap(tap, tolerance,
+                _snapshot.Humans.Select(h => (h.ObjectId, h.Rect, SpritePainter.UpFactor(SpriteKind.Human, h.IsLying))),
+                scaleX, scaleY, zoom, pan, out id))
             return true;
 
         if (NearestUnderTap(tap, tolerance, WithUp(_snapshot.Buildings.Select(b => (b.ObjectId, b.Rect)), SpritePainter.UpFactor(SpriteKind.House)), scaleX, scaleY, zoom, pan, out id))
