@@ -174,24 +174,38 @@ internal class RestTask(World world, Map map) : HumanTask(world, map)
 }
 
 /// <summary>
-/// Ночной сон: 8 часов. Есть дом — житель идёт домой и спит внутри (на карте его не видно);
-/// нет дома — идёт под дерево (место под кроной выбирает <see cref="World.CrownBedPoint"/>:
-/// случайная точка, чаще ближе к стволу, и по возможности под деревом, где никого нет)
-/// и спит там.
+/// Ночной сон: 8 часов. Есть дом — житель идёт домой и спит внутри (на карте его не видно).
+/// Не дошёл (маршрут не строится, идёт слишком долго) — ночует как бездомный: идёт под дерево
+/// (место под кроной выбирает <see cref="World.CrownBedPoint"/>), а если деревьев нет — спит
+/// где придётся, но не в воде.
 ///
 /// Считаются только те тики, когда он уже лёг: пока идёт, он не спит. Поэтому прерывание
 /// (например, жажда) не «съедает» сон — после водопоя он продолжается с того же места,
 /// пока не набежит 8 часов.
 /// </summary>
-internal class SleepTask(World world, Map map) : HumanTask(world, map)
+internal class SleepTask(World world, Map map, bool houseUnreachable = false) : HumanTask(world, map)
 {
+    /// <summary>
+    /// Сколько секунд мира житель идёт к своей постели, прежде чем бросить это и лечь где
+    /// получится. Дом обычно ближе 100 м (минута-две хода), так что десять минут — это уже
+    /// «не дойти»: маршрут не строится или дорогу перекрыли насовсем.
+    /// </summary>
+    public const double BED_SEARCH_SECONDS = 10 * 60;
+
     /// <summary>Сколько уже проспал — в секундах (те же грабли, что в <see cref="RestTask"/>).</summary>
     private double _slept;
+
+    /// <summary>Сколько уже идёт к своей постели.</summary>
+    private double _toBed;
+
     private bool _asleep;
     private bool _bedSearched;
     private Point? _bed;
 
-    public override string Title => _asleep ? "спит" : "идёт спать";
+    /// <summary>Идём к своему дому; false — дом недоступен, ночуем где получится.</summary>
+    private bool _useHouse = !houseUnreachable;
+
+    public override string Title => _asleep ? "спит" : "идём спать";
 
     public override HumanActivity Activity => _asleep ? HumanActivity.Sleeping : HumanActivity.Walking;
 
@@ -200,43 +214,53 @@ internal class SleepTask(World world, Map map) : HumanTask(world, map)
         var pos = Map[human.Id].Pos;
         _asleep = false;
 
-        if (human.Homeless)
+        if (_useHouse && !human.Homeless)
         {
-            if (!_bedSearched)
-            {
-                _bedSearched = true;
-                _bed = World.CrownBedPoint(pos, human.Id);
-            }
-
-            // леса на карте нет — спим где стоим, иначе житель ушёл бы в никуда
-            if (_bed is not Point bed || bed.IsInvalid())
+            if (!human.IsOutside)
             {
                 _asleep = true;
                 return pos;
             }
 
-            _asleep = CMP.Equals(pos, bed);
-            return bed;
-        }
+            if (!IsNearHouse(human))
+                return Map[human.House.Id].Pos;
 
-        if (!human.IsOutside)
-        {
+            human.Enter(human.House);
             _asleep = true;
             return pos;
         }
 
-        if (!IsNearHouse(human))
-            return Map[human.House.Id].Pos;
+        if (!_bedSearched)
+        {
+            _bedSearched = true;
+            _bed = World.CrownBedPoint(pos, human.Id);
+        }
 
-        human.Enter(human.House);
-        _asleep = true;
-        return pos;
+        // леса на карте нет — спим где стоим; в воде не спим, сначала выходим на сушу
+        if (_bed is not Point bed || bed.IsInvalid())
+        {
+            var dry = DryGround(pos);
+
+            _asleep = CMP.Equals(pos, dry);
+            return dry;
+        }
+
+        _asleep = CMP.Equals(pos, bed);
+        return bed;
     }
 
     public override bool IsDone(Human human)
     {
         if (!_asleep)
+        {
+            // идём к постели слишком долго — значит не дойти: дальше ночуем под кроной
+            _toBed += World.DeltaSeconds;
+
+            if (_useHouse && _toBed > BED_SEARCH_SECONDS)
+                _useHouse = false;
+
             return false;
+        }
 
         // засыпание: накопленное за день становится фиксированным, за ночь из него уходит
         // половина шкалы (см. Needs.Sleep)
@@ -256,6 +280,17 @@ internal class SleepTask(World world, Map map) : HumanTask(world, map)
             human.Leave();
 
         return true;
+    }
+
+    /// <summary>Сухое место: в воде не спим — выходим на ближайший берег, если он есть рядом.</summary>
+    private Point DryGround(Point pos)
+    {
+        if (!World.Terrain.IsWet(pos))
+            return pos;
+
+        var dry = World.Terrain.NearestDryPoint(pos);
+
+        return dry.IsInvalid() ? pos : dry;
     }
 }
 
@@ -347,6 +382,12 @@ internal class Plan
     /// <summary>Прерывания: верх стека — то, чем житель занят сейчас.</summary>
     private readonly List<HumanTask> _urgent = [];
 
+    /// <summary>
+    /// Свой дом недоступен (маршрут к нему не строится): следующую ночь житель проводит
+    /// под кроной, а не бьётся в закрытую дверь до утра.
+    /// </summary>
+    private bool _houseUnreachable;
+
     public World World { get; }
     public Map Map { get; }
 
@@ -377,17 +418,22 @@ internal class Plan
 
     public HumanActivity CurrentActivity => Current?.Activity ?? HumanActivity.Walking;
 
-    public bool IsSleeping => _urgent.Any(task => task is SleepTask);
+    /// <summary>Сейчас укладывается спать — наверху стека задача сна.</summary>
+    public bool IsSleeping => _urgent.Count > 0 && _urgent[^1] is SleepTask;
+
+    /// <summary>Задача сна уже есть в стеке (пусть и под отдыхом) — второй не кладём.</summary>
+    private bool HasSleep => _urgent.Any(task => task is SleepTask);
+
     public bool IsDrinking => _urgent.Any(task => task is DrinkTask);
     public bool IsResting => _urgent.Any(task => task is RestTask);
 
     /// <summary>Ночь: лечь спать (повторно не кладём — житель уже спит или идёт домой).</summary>
     public void Sleep()
     {
-        if (IsSleeping)
+        if (HasSleep)
             return;
 
-        _urgent.Add(new SleepTask(World, Map));
+        _urgent.Add(new SleepTask(World, Map, _houseUnreachable));
     }
 
     /// <summary>Жажда: пойти к воде (второй водопой поверх первого не нужен).</summary>
@@ -399,10 +445,13 @@ internal class Plan
         _urgent.Add(new DrinkTask(World, Map));
     }
 
-    /// <summary>Усталость: передохнуть 30 минут. Ночью вместо этого сон, у воды — сначала вода.</summary>
+    /// <summary>Усталость: передохнуть. Настоящий сон не перебиваем — он важнее.</summary>
     public void Rest()
     {
-        if (IsResting || IsDrinking || IsSleeping)
+        // «спит» — это только настоящий сон (верхом стека). Застрявшая задача сна
+        // («идёт спать», а сна нет) отдых не блокирует: иначе один недосып запрещает
+        // отдыхать весь следующий день
+        if (IsResting || IsDrinking || CurrentActivity == HumanActivity.Sleeping)
             return;
 
         _urgent.Add(new RestTask(World, Map));
@@ -411,10 +460,11 @@ internal class Plan
     /// <summary>Выбрасывает текущую (недостижимую) задачу из плана.</summary>
     public void DropTask(Human human)
     {
-        // отдых брошен (место недостижимо) — житель снова при делах, значит накопленное
-        // фиксируется: иначе бросок задачи был бы бесплатным сбросом усталости
-        if (Current is RestTask)
-            human.FixFatigue();
+        // Усталость здесь не фиксируем: брошенный отдых — это не «вернулся к делам», а
+        // «не дошёл». Текущий слой снимет следующий отдых; прежняя фиксация превращала
+        // вечерние 2 % в вечные 100 %, из которых сон вычитал всего 50 п.п.
+        if (Current is SleepTask)
+            _houseUnreachable = true;   // до дома не дойти — следующая попытка под кроной
 
         if (_urgent.Count > 0)
             _urgent.RemoveAt(_urgent.Count - 1);
@@ -474,9 +524,12 @@ internal class Plan
 
         if (World.IsNight)
         {
-            _urgent.Add(new SleepTask(World, Map));
+            _urgent.Add(new SleepTask(World, Map, _houseUnreachable));
             return;
         }
+
+        // новый день — новая попытка дойти до своего дома
+        _houseUnreachable = false;
 
         _day.Enqueue(new WanderTask(World, Map));
     }
