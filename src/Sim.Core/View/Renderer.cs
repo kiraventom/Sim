@@ -419,6 +419,11 @@ public abstract class Renderer
         // они в общей очереди «стоящего на земле», а не в слое воды/маршрутов.
         foreach (var entity in _snapshot.Branches)
         {
+            // ветка в руках рисуется поверх жителей (см. DrawCarriedBranches): в общем слое
+            // её закрывал бы корпус несущего и было бы видно одни кончики
+            if (entity.Carried)
+                continue;
+
             // ветка, которая ещё летит с кроны, рисуется выше своего места: это видно
             var ground = ToScreenRect(Lifted(entity.Rect, Animated ? entity.FallHeight : 0));
 
@@ -583,6 +588,28 @@ public abstract class Renderer
 
         DrawProps(selectedObjectId, canvas);
         DrawHumans(selectedObjectId, canvas);
+        DrawCarriedBranches(selectedObjectId, canvas);
+    }
+
+    /// <summary>
+    /// Ветки в руках: на уровне рук (подняты над подошвой, см. <see cref="BranchEntity.CarryHeight"/>)
+    /// и поверх жителей. В общем слое ветку закрывал бы корпус несущего, и на карте было бы
+    /// видно только два кончика по бокам — а нести он должен ветку, а не идти рядом с ней.
+    /// </summary>
+    private void DrawCarriedBranches(int selectedObjectId, SKCanvas canvas)
+    {
+        foreach (var entity in _snapshot.Branches)
+        {
+            if (!entity.Carried)
+                continue;
+
+            var ground = ToScreenRect(Lifted(entity.Rect, entity.CarryHeight));
+
+            SpritePainter.DrawBranch(
+                canvas, ground,
+                entity.ObjectId == selectedObjectId ? Brushes.SelectedBranch : Brushes.Branch,
+                entity.ObjectId);
+        }
     }
 
     protected virtual void DrawInfo(SKCanvas canvas, SKRect rect, int objectId)

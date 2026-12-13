@@ -206,6 +206,10 @@ internal static class Stuck
                     + $"цель {Fmt(PlanTargetOf(human))}, cooldown {CooldownOf(human)}, fallback {Fmt(FallbackOf(human))}, "
                     + $"проходимость {terrain.SpeedFactorAt(at):0.00}, вокруг {string.Join(" ", Neighbourhood(terrain, at, human.Speed))}");
 
+                Console.WriteLine($"            шалаш: {(human.HutSite.IsInvalid() ? "места нет" : $"место {Fmt(human.HutSite.Center)}")}, "
+                    + $"веток {human.HutBranches}, в руках {(human.Carried is null ? "пусто" : "ветка")}, "
+                    + $"задача {human.HutDebug}");
+
                 Console.WriteLine("            мешает шагу: " + Blockers(map, human, at));
             }
         }

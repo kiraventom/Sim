@@ -85,6 +85,12 @@ internal static class Shelter
         var stillMax = new Dictionary<int, int>();
         var positions = new Dictionary<int, Point>();
 
+        // сколько раз два трясущих пришлись на одно дерево и с какого расстояния трясут
+        var sharedShake = 0;
+        var shakeMetres = 0.0;
+        var shakeSamples = 0;
+        var shakeMetresMax = 0.0;
+
         for (long tick = 0; tick < ticks; ++tick)
         {
             world.Tick(dt);
@@ -100,11 +106,45 @@ internal static class Shelter
                 var alive = world.Objects.Values.OfType<Human>().ToList();
                 var hunted = alive.FirstOrDefault();
 
+                // Двое одну ветку не трясут: считать надо по самим деревьям, а не по подписи
+                // задачи — подпись может отставать на тик, а дерево — нет.
+                var shakingTrees = alive
+                    .Select(human => human.Hut?.ShakingTree)
+                    .Where(tree => tree is not null)
+                    .ToList();
+
+                // Ветки ищутся у своего места под шалаш (HutTask.Choose): расстояние от места
+                // до дерева — это и есть «сколько житель таскает за один раз».
+                foreach (var human in alive.Where(h => h.CurrentTaskTitle == "трясёт дерево"))
+                {
+                    if (human.HutSite.IsInvalid())
+                        continue;
+
+                    var metres = world.Settings.MetersOf((world.Map[human.Id].Pos - human.HutSite.Center).Length);
+
+                    shakeMetres += metres;
+                    ++shakeSamples;
+                    shakeMetresMax = Math.Max(shakeMetresMax, metres);
+                }
+
+                if (shakingTrees.Count != shakingTrees.Distinct().Count())
+                {
+                    ++sharedShake;
+
+                    if (sharedShake <= 3)
+                    {
+                        Console.WriteLine($"    ДВОЕ НА ОДНОМ ДЕРЕВЕ: трясут {shakingTrees.Count}, деревьев {shakingTrees.Distinct().Count()}");
+
+                        foreach (var human in alive.Where(h => h.Hut?.ShakingTree is not null))
+                            Console.WriteLine($"      {human.Name}: {human.HutDebug}");
+                    }
+                }
+
                 Console.WriteLine(
                     $"{(tick * dt / 3600):0} ч: шалашей {world.Huts.Count} из {total}, "
                     + $"веток на земле {world.BranchesOnGround}, упало {world.BranchesDropped}, "
                     + $"несут {alive.Count(h => h.Carried is not null)}, "
-                    + $"трясут {alive.Count(h => h.CurrentTaskTitle == "трясёт дерево")}, "
+                    + $"трясут деревьев {shakingTrees.Count}, "
                     + $"с путём {alive.Count(h => h.Path is not null)}");
 
                 if (hunted is not null)
@@ -190,6 +230,8 @@ internal static class Shelter
         Console.WriteLine();
         Console.WriteLine($"итог: шалашей {built} на {total} жителей (с хозяином {hutsWithOwner}), "
             + $"веток упало {world.BranchesDropped}, на земле осталось {world.BranchesOnGround}");
+        Console.WriteLine($"тряска: двое на одном дереве — {sharedShake} раз; "
+            + $"от своего места до дерева {(shakeSamples == 0 ? "—" : $"{shakeMetres / shakeSamples:0.#} м в среднем, {shakeMetresMax:0.#} м максимум")}");
 
         host.StopAsync().GetAwaiter().GetResult();
         host.Dispose();

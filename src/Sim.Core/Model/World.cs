@@ -389,20 +389,26 @@ internal class World
     /// ближайшее — иначе житель час тряс бы дерево, у которого ветка только-только упала,
     /// хотя рядом стоит готовое.
     /// </summary>
-    public bool BestTreeToShake(Point from, IReadOnlyCollection<int> skip, out ForestObstacle tree, out Point stand)
+    /// <param name="near">
+    /// Где искать «ближних»: житель ищет дерево **у своего места под шалаш**, а не там,
+    /// где оказался (см. <see cref="Objects.HutTask"/>). Где встать у ствола — отдельный
+    /// вопрос: это решает <see cref="TreeStandPoint"/> от того, кто идёт.
+    /// </param>
+    /// <param name="selfId">Кто ищет: дерево под чужим трясущим не отдаём — одну ветку вдвоём не трясут.</param>
+    public bool BestTreeToShake(Point near, int selfId, IReadOnlyCollection<int> skip, out ForestObstacle tree)
     {
         tree = null;
-        stand = Point.INVALID;
 
+        var now = TimeSeconds;
         var nearest = double.MaxValue;
         var nearestWidth = 0.0;
 
         foreach (var candidate in _trees)
         {
-            if (candidate.Parts.Count == 0 || skip is not null && skip.Contains(candidate.Id))
+            if (!CanShake(candidate, selfId, now, skip))
                 continue;
 
-            var distance = DistanceToRect(from, candidate.Parts[0]);
+            var distance = DistanceToRect(near, candidate.Parts[0]);
 
             if (distance >= nearest)
                 continue;
@@ -422,10 +428,10 @@ internal class World
 
         foreach (var candidate in _trees)
         {
-            if (candidate.Parts.Count == 0 || skip is not null && skip.Contains(candidate.Id))
+            if (!CanShake(candidate, selfId, now, skip))
                 continue;
 
-            var distance = DistanceToRect(from, candidate.Parts[0]);
+            var distance = DistanceToRect(near, candidate.Parts[0]);
 
             if (distance > reach)
                 continue;
@@ -441,13 +447,14 @@ internal class World
             tree = candidate;
         }
 
-        if (tree is null)
-            return false;
-
-        stand = TreeStandPoint(tree, from);
-
-        return !stand.IsInvalid();
+        return tree is not null;
     }
+
+    /// <summary>Годится ли дерево в тряску: целое, не в списке «не ходить» и никто его не трясёт.</summary>
+    private bool CanShake(ForestObstacle candidate, int selfId, double now, IReadOnlyCollection<int> skip) =>
+        candidate.Parts.Count > 0
+        && (skip is null || !skip.Contains(candidate.Id))
+        && !candidate.IsTakenByOther(selfId, now);
 
     /// <summary>
     /// Где встать, чтобы трясти дерево: проходимая точка у основания ствола (там, где

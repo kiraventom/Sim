@@ -295,8 +295,8 @@ internal static class Sprites
         foreach (var prop in props)
             DrawElement(canvas, prop.Kind, prop.Ground, prop.Ground.MidX.GetHashCode());
 
-        foreach (var human in humans)
-            SpritePainter.DrawHuman(canvas, human, Brushes.Human);
+        for (int i = 0; i < humans.Count; ++i)
+            SpritePainter.DrawHuman(canvas, humans[i], Brushes.Human);
 
         for (int i = 0; i < sleepers.Count; ++i)
             SpritePainter.DrawHuman(canvas, sleepers[i], Brushes.Human, HumanPose.Lying, i + 3);
@@ -309,12 +309,38 @@ internal static class Sprites
             new SKRect(restX - sleeperSize / 2, restY - sleeperSize, restX + sleeperSize / 2, restY),
             Brushes.Human, HumanPose.Sitting, 11);
 
+        // несут ветки к шалашу: ветка в руках — на уровне пояса, перед корпусом
+        for (int i = 0; i < 2; ++i)
+        {
+            var carrierX = (float)(hut.X - hutSize * 1.1 - i * sleeperSize * 1.6);
+            var carrierY = (float)(hut.Y + 26 + i * 14);
+
+            DrawCarrier(canvas,
+                new SKRect(carrierX - sleeperSize / 2, carrierY - sleeperSize, carrierX + sleeperSize / 2, carrierY),
+                31 + i);
+        }
+
         using (var tint = new SKPaint { Color = DayTint })
             canvas.DrawRect(new SKRect(0, 0, width, height), tint);
 
-        DrawText(canvas, "роща, камни, дома и жители — 12 px на метр (телефон, зум ≈ ×2); у стволов спят, у шалаша отдыхают сидя", 16, height - 18, CaptionFont, Ink);
+        DrawText(canvas, "роща, камни, дома и жители — 12 px на метр (телефон, зум ≈ ×2); у стволов спят, у шалаша отдыхают сидя, двое несут ветки", 16, height - 18, CaptionFont, Ink);
 
         return bitmap;
+    }
+
+    /// <summary>Житель с веткой в руках: ветка на уровне рук (пояс), см. Branch.CARRY_HEIGHT.</summary>
+    private static void DrawCarrier(SKCanvas canvas, SKRect human, int id)
+    {
+        SpritePainter.DrawHuman(canvas, human, Brushes.Human, HumanPose.Standing, id);
+
+        var pixelsPerMeter = human.Width / 0.5;       // житель — 0,5 м в плане
+        var size = (float)(0.6 * pixelsPerMeter);     // ветка — 0,6 м
+        var lift = (float)(1.37 * human.Width);       // Branch.CARRY_HEIGHT — в ширинах жителя
+
+        SpritePainter.DrawBranch(
+            canvas,
+            new SKRect(human.MidX - size / 2, human.Bottom - lift - size, human.MidX + size / 2, human.Bottom - lift),
+            Brushes.Branch, id);
     }
 
     /// <summary>Близко ли к одному из домов: прогалина вокруг деревни остаётся пустой.</summary>

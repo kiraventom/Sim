@@ -123,14 +123,23 @@ internal class EntityBuilder
         foreach (var branch in world.Branches)
         {
             var rect = new Rect(branch.Pos, branch.Size).ToEntityRect(settings);
+            var carried = !branch.IsFree;
 
-            _branches.Add(new BranchEntity(branch.Id, rect, !branch.IsFree, FallHeight(branch)));
+            _branches.Add(new BranchEntity(branch.Id, rect, carried, FallHeight(branch), carried ? CarryHeight() : 0));
         }
 
         snapshot.AddRange(_branches);
 
         return snapshot;
     }
+
+    /// <summary>
+    /// Насколько ветка в руках поднята над землёй (в клетках): руки у жителя на поясе,
+    /// и ветка должна читаться в руках, а не лежать под ногами (см. <c>Branch.CARRY_HEIGHT</c>).
+    /// Считается здесь, а не в рендере: у рендера нет размеров объектов мира.
+    /// </summary>
+    private static int CarryHeight() =>
+        Math.Max(1, (int)Math.Round(Human.SIZE_CELLS * Branch.CARRY_HEIGHT));
 
     /// <summary>
     /// Насколько ветка ещё выше своего места (в клетках): пока она летит с кроны, рендер

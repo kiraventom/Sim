@@ -88,17 +88,66 @@ internal sealed class ForestObstacle(int id, IReadOnlyList<Rect> parts) : Obstac
     /// <summary>Когда дерево трясли в последний раз (время мира): по нему рендер качает крону.</summary>
     public double LastShakenAt { get; private set; } = double.NegativeInfinity;
 
+    /// <summary>Никто не трясёт и не идёт трясти (см. <see cref="ReservedBy"/>).</summary>
+    public const int NO_SHAKER = -1;
+
+    /// <summary>
+    /// Сколько секунд держится заявка на дерево, если её никто не обновляет.
+    ///
+    /// Заявка нужна, чтобы двое не шли к одному дереву: второй видит её и ищет другое.
+    /// Держать её вечно нельзя — житель может передумать по дороге (усталость, ночь),
+    /// и тогда дерево должно освободиться само.
+    /// </summary>
+    public const double RESERVE_SECONDS = 180;
+
+    /// <summary>
+    /// Кто трясёт дерево или идёт его трясти (<see cref="NO_SHAKER"/> — никто).
+    ///
+    /// Одно дерево — один трясущий: созревание у дерева одно на всех, и двое под ним не
+    /// ускоряли ветку вдвое, а просто стояли рядом и делили ту же работу
+    /// (см. <see cref="World.BestTreeToShake"/>).
+    /// </summary>
+    public int ReservedBy { get; private set; } = NO_SHAKER;
+
+    /// <summary>Когда заявку обновили в последний раз (время мира).</summary>
+    public double ReservedAt { get; private set; } = double.NegativeInfinity;
+
     /// <summary>Трясут ли дерево сейчас: качание на карте и заодно созревание ветки.</summary>
     public bool IsShaking(double now) => now - LastShakenAt < SHAKE_TAIL_SECONDS;
+
+    /// <summary>Житель взял дерево: с этого момента его к нему никто не пошлёт.</summary>
+    public void Reserve(int humanId, double now)
+    {
+        ReservedBy = humanId;
+        ReservedAt = now;
+    }
+
+    /// <summary>Отпустить дерево: ветка упала или житель бросил это дело.</summary>
+    public void Release(int humanId)
+    {
+        if (ReservedBy != humanId)
+            return;
+
+        ReservedBy = NO_SHAKER;
+        ReservedAt = double.NegativeInfinity;
+    }
+
+    /// <summary>
+    /// Дерево занято другим: его трясут или на него уже идёт сосед (заявка жива).
+    /// Просроченная заявка не держит — см. <see cref="RESERVE_SECONDS"/>.
+    /// </summary>
+    public bool IsTakenByOther(int humanId, double now) =>
+        ReservedBy != humanId && (IsShaking(now) || now - ReservedAt < RESERVE_SECONDS);
 
     /// <summary>
     /// Житель трясёт дерево <paramref name="seconds"/> секунд. Созревание идёт в
     /// <see cref="SHAKE_BOOST"/> раз быстрее, а крона на карте ходит (см. <see cref="IsShaking"/>) —
     /// иначе непонятно, чем житель занят час подряд.
     /// </summary>
-    public void Shake(double seconds, double now)
+    public void Shake(double seconds, double now, int humanId = NO_SHAKER)
     {
         LastShakenAt = now;
+        Reserve(humanId, now);
         GrowBranch(seconds, shaken: true);
     }
 
