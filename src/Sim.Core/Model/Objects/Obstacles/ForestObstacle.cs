@@ -80,6 +80,29 @@ internal sealed class ForestObstacle(int id, IReadOnlyList<Rect> parts) : Obstac
     }
 
     /// <summary>
+    /// Сколько секунд после последнего рывка крона ещё ходит. Тряска идёт каждый тик, так
+    /// что хвост нужен только чтобы качание не обрывалось на границе кадра.
+    /// </summary>
+    private const double SHAKE_TAIL_SECONDS = 0.35;
+
+    /// <summary>Когда дерево трясли в последний раз (время мира): по нему рендер качает крону.</summary>
+    public double LastShakenAt { get; private set; } = double.NegativeInfinity;
+
+    /// <summary>Трясут ли дерево сейчас: качание на карте и заодно созревание ветки.</summary>
+    public bool IsShaking(double now) => now - LastShakenAt < SHAKE_TAIL_SECONDS;
+
+    /// <summary>
+    /// Житель трясёт дерево <paramref name="seconds"/> секунд. Созревание идёт в
+    /// <see cref="SHAKE_BOOST"/> раз быстрее, а крона на карте ходит (см. <see cref="IsShaking"/>) —
+    /// иначе непонятно, чем житель занят час подряд.
+    /// </summary>
+    public void Shake(double seconds, double now)
+    {
+        LastShakenAt = now;
+        GrowBranch(seconds, shaken: true);
+    }
+
+    /// <summary>
     /// Созревшая ветка падает. Возвращает true — ветку надо положить на землю
     /// (это делает <see cref="World.DropBranch"/>), шанс при этом начинается с нуля.
     /// </summary>

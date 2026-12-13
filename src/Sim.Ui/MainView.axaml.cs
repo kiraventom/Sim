@@ -256,7 +256,10 @@ public partial class MainView : UserControl
             LabelFor = LabelFor,
             UpdateSnapshot = WorldHost.UpdateSnapshot,
             GetSnapshotVersion = () => WorldHost.SnapshotVersion + _renderBump,
-            GetSelectedObjectId = () => WorldHost.SelectedObjectId
+            GetSelectedObjectId = () => WorldHost.SelectedObjectId,
+
+            // анимации рисуем только до ×8: выше мир в кадр не влезает (см. Renderer)
+            GetSpeed = () => WorldHost.SpeedMultiplier
         };
 
         MapRenderer.AfterDraw += MapImage.InvalidateVisual;
@@ -582,7 +585,7 @@ public partial class MainView : UserControl
         // но не ниже её: иначе палец ниже объекта выбирал бы его же. Лежащий житель
         // (отдых, сон) вверх не уходит: у него область тапа ниже.
         if (NearestUnderTap(tap, tolerance,
-                _snapshot.Humans.Select(h => (h.ObjectId, h.Rect, SpritePainter.UpFactor(SpriteKind.Human, h.IsLying))),
+                _snapshot.Humans.Select(h => (h.ObjectId, h.Rect, SpritePainter.UpFactor(SpriteKind.Human, h.Pose))),
                 scaleX, scaleY, zoom, pan, out id))
             return true;
 

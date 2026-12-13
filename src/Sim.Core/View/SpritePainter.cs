@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Sim.Model.Entities;
 using Sim.Model.Objects.Obstacles;
 using SkiaSharp;
 
@@ -83,18 +84,29 @@ public static class SpritePainter
     private const float HumanLyingHeight = HumanHalfThickness;
 
     /// <summary>
+    /// Сидящий житель: вдвое ниже стоящего. Дневной отдых он проводит сидя (лежит только
+    /// во сне), и по этой высоте UI считает область тапа.
+    /// </summary>
+    private const float HumanSittingHeight = 1.70f;
+
+    /// <summary>
     /// Насколько спрайт высок в долях размера объекта — по этому UI расширяет область тапа
     /// вверх: пальцем попадают по нарисованному, а не по подошве.
-    /// <paramref name="lying" /> — отдыхающий или спящий житель: он лежит, а не стоит.
+    /// <paramref name="pose" /> — стоит, сидит (отдых) или лежит (сон).
     /// </summary>
-    public static float UpFactor(SpriteKind kind, bool lying = false) => kind switch
+    public static float UpFactor(SpriteKind kind, HumanPose pose = HumanPose.Standing) => kind switch
     {
         SpriteKind.Tree => TreeHeight,
         SpriteKind.Rock => RockHeight,
         SpriteKind.House => HouseHeight,
         SpriteKind.Hut => HutHeight,
         SpriteKind.Branch => BranchHeight,
-        SpriteKind.Human => lying ? HumanLyingHeight : HumanHeight,
+        SpriteKind.Human => pose switch
+        {
+            HumanPose.Lying => HumanLyingHeight,
+            HumanPose.Sitting => HumanSittingHeight,
+            _ => HumanHeight,
+        },
         _ => 0f,
     };
 
@@ -120,6 +132,7 @@ public static class SpritePainter
     private static readonly SKPath HutEntrance = BuildHutEntrance();
     private static readonly SKPath BranchStick = BuildBranch();
     private static readonly SKPath Human = BuildHuman();
+    private static readonly SKPath SittingHuman = BuildSittingHuman();
 
     /// <summary>
     /// Дерево: ствол от подошвы и крона над ним. Крона — отдельный объект мира (проходима),
@@ -127,7 +140,10 @@ public static class SpritePainter
     /// в стороне от своей кроны.
     /// </summary>
     /// <param name="ground">Подошва дерева в пикселях канвы (низ кроны).</param>
-    public static void DrawTree(SKCanvas canvas, SKRect ground, SKPaint crown, SKPaint edge, SKPaint trunk, int id)
+    /// <param name="shake">
+    /// −1…1 — дерево трясут: крона качается вокруг ствола. 0 — стоит спокойно.
+    /// </param>
+    public static void DrawTree(SKCanvas canvas, SKRect ground, SKPaint crown, SKPaint edge, SKPaint trunk, int id, float shake = 0f)
     {
         var size = ground.Width;
 
@@ -143,9 +159,14 @@ public static class SpritePainter
         var x = ground.MidX;
         var y = ground.Bottom;
 
+        // ствол остаётся в земле, качается только крона — так и выглядит тряска
+        // (сдвиг — в долях размера объекта: Draw сам умножает его на размер)
+        var sway = shake * 0.07f;
+        var tilt = shake * 4.5f;
+
         Draw(canvas, Trunk, size, x, y, trunk);
-        Draw(canvas, CrownEdgeFor(id), size, x, y, edge);
-        Draw(canvas, CrownFor(id), size, x, y, crown);
+        Draw(canvas, CrownEdgeFor(id), size, x, y, edge, sway, 0f, tilt);
+        Draw(canvas, CrownFor(id), size, x, y, crown, sway, 0f, tilt);
     }
 
     /// <summary>Камень: тёмная подошва и серый валун над ней.</summary>
@@ -240,12 +261,20 @@ public static class SpritePainter
     }
 
     /// <summary>Житель: голова, плечи, руки и ноги одним силуэтом.</summary>
-    /// <param name="lying">
-    /// Отдыхает или спит — фигура кладётся на бок: поворот вокруг подошвы, так что тело
-    /// ложится на землю, а не уходит вверх по экрану (см. <see cref="DrawLyingHuman"/>).
+    /// <param name="pose">
+    /// Отдых — сидя, сон — лёжа на боку; в обоих случаях фигура ниже, чем у стоящего
+    /// (см. <see cref="DrawSittingHuman"/> и <see cref="DrawLyingHuman"/>).
     /// </param>
     /// <param name="id">Номер жителя: по нему выбирается, в какую сторону он лежит.</param>
-    public static void DrawHuman(SKCanvas canvas, SKRect ground, SKPaint body, bool lying = false, int id = 0)
+    /// <param name="action">Что делает: идёт, трясёт дерево или пьёт — по этому он и шевелится.</param>
+    /// <param name="phase">
+    /// Фаза анимации в секундах мира (обычно часы мира). Фаза от времени, а не от случайного
+    /// числа: на паузе житель замирает, а на ускорении анимация идёт вместе с миром.
+    /// </param>
+    public static void DrawHuman(
+        SKCanvas canvas, SKRect ground, SKPaint body,
+        HumanPose pose = HumanPose.Standing, int id = 0,
+        HumanAction action = HumanAction.Idle, float phase = 0f)
     {
         var size = ground.Width;
 
@@ -254,17 +283,52 @@ public static class SpritePainter
 
         if (size < MinSizePixels)
         {
-            DrawDot(canvas, ground, body, (lying ? HumanLyingHeight : HumanHeight) * 0.75f);
+            DrawDot(canvas, ground, body, UpFactor(SpriteKind.Human, pose) * 0.75f);
             return;
         }
 
-        if (lying)
+        switch (pose)
         {
-            DrawLyingHuman(canvas, ground, body, id);
-            return;
+            case HumanPose.Lying:
+                DrawLyingHuman(canvas, ground, body, id);
+                return;
+
+            case HumanPose.Sitting:
+                DrawSittingHuman(canvas, ground, body, id);
+                return;
         }
 
-        Draw(canvas, Human, size, ground.MidX, ground.Bottom, body);
+        // стоя: шаг, тряска и питьё — это лёгкое покачивание фигуры вокруг подошвы
+        var (bob, tilt) = action switch
+        {
+            HumanAction.Walking => (-MathF.Abs(MathF.Sin(phase * 7f)) * 0.05f, MathF.Sin(phase * 7f) * 1.5f),
+            HumanAction.Shaking => (0f, MathF.Sin(phase * 9f) * 3.5f),
+            HumanAction.Drinking => (0f, 6f + MathF.Sin(phase * 5f) * 2.5f),
+            _ => (0f, 0f),
+        };
+
+        Draw(canvas, Human, size, ground.MidX, ground.Bottom, body, 0f, bob, tilt);
+    }
+
+    /// <summary>
+    /// Сидящий житель (дневной отдых): ноги вытянуты по земле, корпус прямо, голова сверху.
+    /// Половина фигуры — на земле, поэтому сидящий вдвое ниже стоящего: на карте сразу видно,
+    /// что он не идёт, а сидит. В какую сторону вытянуты ноги — по id, чтобы все не сидели
+    /// в одну сторону.
+    /// </summary>
+    private static void DrawSittingHuman(SKCanvas canvas, SKRect ground, SKPaint body, int id)
+    {
+        var size = ground.Width;
+
+        canvas.Save();
+        canvas.Translate(ground.MidX, ground.Bottom);
+        canvas.Scale(size, size);
+
+        if (VariantOf(id, 2) == 0)
+            canvas.Scale(-1f, 1f);
+
+        canvas.DrawPath(SittingHuman, body);
+        canvas.Restore();
     }
 
     /// <summary>
@@ -290,11 +354,19 @@ public static class SpritePainter
     /// <summary>
     /// Поставить фигуру подошвой в точку (x, y) и растянуть до ширины объекта.
     /// Никакого SKPath на кадр не создаётся: путь общий, меняется только матрица.
+    /// <paramref name="dx"/>, <paramref name="dy"/> — сдвиг в долях размера объекта (анимация),
+    /// <paramref name="tilt"/> — наклон в градусах вокруг подошвы.
     /// </summary>
-    private static void Draw(SKCanvas canvas, SKPath shape, float size, float x, float y, SKPaint brush)
+    private static void Draw(
+        SKCanvas canvas, SKPath shape, float size, float x, float y, SKPaint brush,
+        float dx = 0f, float dy = 0f, float tilt = 0f)
     {
         canvas.Save();
-        canvas.Translate(x, y);
+        canvas.Translate(x + dx * size, y + dy * size);
+
+        if (tilt != 0f)
+            canvas.RotateDegrees(tilt);
+
         canvas.Scale(size, size);
         canvas.DrawPath(shape, brush);
         canvas.Restore();
@@ -504,6 +576,54 @@ public static class SpritePainter
         twig.Close();
 
         path.AddPath(twig);
+
+        return path;
+    }
+
+    /// <summary>
+    /// Сидящая фигура — в тех же единицах (1.0 = ширина жителя на земле), что и стоящая:
+    /// таз на земле, ноги вытянуты вперёд, корпус прямой, голова сверху. Рисуется только
+    /// для отдыха: сон — это <see cref="Human"/>, повёрнутая на бок.
+    /// </summary>
+    private static SKPath BuildSittingHuman()
+    {
+        var path = new SKPath();
+
+        // голова и шея (высота сидящего — 1.7 ширины, то есть вдвое ниже стоящего)
+        path.AddOval(new SKRect(-0.24f, -1.62f, 0.24f, -1.14f));
+
+        var neck = new SKPath();
+        neck.AddRect(new SKRect(-0.09f, -1.18f, 0.09f, -1.04f));
+
+        // корпус: от плеч к тазу, чуть шире к земле — так видно, что он сидит, а не висит
+        var torso = new SKPath();
+        torso.MoveTo(-0.28f, -1.05f);
+        torso.LineTo(0.28f, -1.05f);
+        torso.LineTo(0.34f, -0.30f);
+        torso.LineTo(-0.34f, -0.30f);
+        torso.Close();
+
+        // ноги: бедро вдоль земли вперёд, голень вниз — колено видно по излому
+        var legs = new SKPath();
+        legs.MoveTo(-0.32f, -0.36f);
+        legs.LineTo(0.16f, -0.36f);
+        legs.LineTo(0.50f, -0.18f);
+        legs.LineTo(0.50f, -0.02f);
+        legs.LineTo(-0.32f, -0.02f);
+        legs.Close();
+
+        // рука: от плеча вниз, к колену — без неё силуэт читается как пенёк
+        var arm = new SKPath();
+        arm.MoveTo(0.20f, -1.00f);
+        arm.LineTo(0.38f, -0.94f);
+        arm.LineTo(0.44f, -0.42f);
+        arm.LineTo(0.26f, -0.40f);
+        arm.Close();
+
+        path.AddPath(neck);
+        path.AddPath(torso);
+        path.AddPath(legs);
+        path.AddPath(arm);
 
         return path;
     }

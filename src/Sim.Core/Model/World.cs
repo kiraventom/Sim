@@ -259,8 +259,10 @@ internal class World
     /// <summary>
     /// Ветка упала: кладём её у основания ствола — там же, где жители спят под кроной
     /// (спрайт ставит дерево подошвой на нижний край прямоугольника).
+    /// <paramref name="ownerId"/> — кто её вытряс: такую ветку подберёт только он
+    /// (см. <see cref="Branch.Owner"/>); упавшая сама — ничья.
     /// </summary>
-    public Branch DropBranch(ForestObstacle tree)
+    public Branch DropBranch(ForestObstacle tree, int ownerId = Branch.NO_OWNER)
     {
         var point = BranchPoint(tree);
 
@@ -269,7 +271,10 @@ internal class World
 
         var branch = new Branch(Ids.NewTransientId(), Settings);
 
-        branch.Put(point);
+        // с кроны ветка летит вниз: точка в кроне — только для картинки, лежит она сразу
+        var from = tree.Parts.Count > 0 ? tree.Parts[0].Center : Point.INVALID;
+
+        branch.Drop(point, from, ownerId, TimeSeconds + Branch.FALL_SECONDS);
         _branches.Add(branch);
         ++BranchesDropped;
 
@@ -306,14 +311,18 @@ internal class World
     }
 
     /// <summary>
-    /// Ближайшая свободная ветка: её житель и идёт подбирать.
+    /// Ближайшая свободная ветка, которую этому жителю можно брать: её он и идёт подбирать.
     /// </summary>
     /// <remarks>
     /// Ветки, лежащие на чьём-то месте под шалаш, не добыча, а склад: их не берут. Без
     /// этого житель подбирал бы только что принесённую ветку (она ближе всех), носил бы
     /// её по кругу, а шалаш не рос бы вовсе.
+    ///
+    /// Чужие ветки тоже не берут: ветку, вытрясенную другим жителем, знает только он
+    /// (<see cref="Branch.Owner"/>). Иначе час тряски пропадал бы даром — стоит отойти
+    /// отдохнуть, как она уезжает в чужой шалаш.
     /// </remarks>
-    public bool NearestBranch(Point from, IReadOnlyCollection<int> skip, out Branch branch)
+    public bool NearestBranch(Point from, IReadOnlyCollection<int> skip, int selfId, out Branch branch)
     {
         branch = null;
 
@@ -322,6 +331,10 @@ internal class World
         foreach (var candidate in _branches)
         {
             if (!candidate.IsFree || skip is not null && skip.Contains(candidate.Id))
+                continue;
+
+            // чужая ветка: хозяин у неё есть, и это не он (у ничьей — NO_OWNER)
+            if (candidate.Owner != Branch.NO_OWNER && candidate.Owner != selfId)
                 continue;
 
             if (InAnyHutSite(candidate.Pos))
@@ -580,13 +593,23 @@ internal class World
 
     /// <summary>
     /// Тестовый крючок: положить ветку в точку — так --probe собирает шалаш руками,
-    /// не дожидаясь, пока житель натрясёт тридцать веток.
+    /// не дожидаясь, пока житель натрясёт тридцать веток. <paramref name="ownerId"/> —
+    /// житель, которому ветка принадлежит (--probe проверяет, что чужие её не берут).
     /// </summary>
-    internal Branch SpawnBranchAt(Point point)
+    internal Branch SpawnBranchAt(Point point, int ownerId = Branch.NO_OWNER)
     {
         var branch = new Branch(Ids.NewTransientId(), Settings);
 
-        branch.Put(point);
+        if (ownerId == Branch.NO_OWNER)
+        {
+            branch.Put(point);
+        }
+        else
+        {
+            // без падения: ветка уже лежит, но она чья-то
+            branch.Drop(point, Point.INVALID, ownerId, double.NegativeInfinity);
+        }
+
         _branches.Add(branch);
 
         return branch;

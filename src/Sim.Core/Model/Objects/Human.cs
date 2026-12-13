@@ -81,7 +81,7 @@ internal class WanderTask(World world, Map map) : HumanTask(world, map)
 }
 
 /// <summary>
-/// Дневной отдых: житель останавливается на 30 минут. Если свой дом близко
+/// Дневной отдых: житель усаживается и сидит, пока снимается текущий слой усталости. Если свой дом близко
 /// (<see cref="HumanTask.HOME_RANGE_METERS"/>), он идёт домой и отдыхает внутри; если дома
 /// нет — идёт под дерево, как и на ночной сон (место там выбирает <see cref="World.CrownBedPoint"/>);
 /// если дом есть, но далеко — останавливается там, где был.
@@ -163,13 +163,11 @@ internal class RestTask(World world, Map map) : HumanTask(world, map)
         human.Rest(World.DeltaSeconds);
 
         // отдыхаем не «положенные полчаса», а пока есть что снимать: текущий слой усталости
-        // дошёл до нуля — значит отдохнул. Фиксированный слой отдыхом не снимается вообще,
+        // дошёл до нуля — значит отдохнул. Фиксированный слой отдыхом не снимается вообще
+        // (туда ушло всё, что житель нагулял выше половины шкалы — см. Needs.AddCurrent),
         // поэтому дольше сидеть незачем.
         if (human.FatigueCurrent > DONE_CURRENT)
             return false;
-
-        // вернулся к делам: чего не доснял — теперь фиксированное, до следующего сна
-        human.FixFatigue();
 
         if (!human.IsOutside)
             human.Leave();
@@ -439,6 +437,14 @@ internal class HutTask(World world, Map map) : HumanTask(world, map)
     public override HumanActivity Activity =>
         _stage == HutStage.Shaking ? HumanActivity.Working : HumanActivity.Walking;
 
+    /// <summary>
+    /// Ветка уже упала и ждёт его (она же и в руках — <see cref="Human.Carried"/>). Пока так,
+    /// отдых его не прерывает: сначала ветка доезжает до склада, иначе час тряски пропадёт
+    /// даром. Саму тряску отдых прервать может: дерево никуда не денется, а вымотанный
+    /// житель так и тряс бы его сутками.
+    /// </summary>
+    public bool HasBranchInFlight => _branch is not null;
+
     public override Point GetTargetPoint(Human human)
     {
         var pos = Map[human.Id].Pos;
@@ -518,13 +524,13 @@ internal class HutTask(World world, Map map) : HumanTask(world, map)
             }
 
             _stage = HutStage.Shaking;
-            tree.GrowBranch(seconds, shaken: true);
+            tree.Shake(seconds, World.TimeSeconds);
             human.Work(seconds);
 
             if (!tree.TryDropBranch(seconds))
                 return false;
 
-            _branch = World.DropBranch(tree);
+            _branch = World.DropBranch(tree, human.Id);
             _tree = null;
             _treePoint = Point.INVALID;
 
@@ -536,6 +542,13 @@ internal class HutTask(World world, Map map) : HumanTask(world, map)
 
         // 4. Дела нет — выбрать занятие (и подождать, если выбирать не из чего).
         _stage = HutStage.Looking;
+
+        // Отдыхать уже пора, но руки были заняты: нового дела не берём. В следующем тике
+        // Interrupt увидит свободные руки и посадит его отдыхать (см. Human.Interrupt) —
+        // иначе он тут же ушёл бы за следующей веткой, а «передохнуть» не случилось бы вовсе.
+        if (human.RestWanted)
+            return false;
+
         _retry = Math.Max(0, _retry - seconds);
 
         if (_retry > 0)
@@ -573,7 +586,7 @@ internal class HutTask(World world, Map map) : HumanTask(world, map)
             return;
         }
 
-        if (World.NearestBranch(pos, _avoid, out var branch))
+        if (World.NearestBranch(pos, _avoid, human.Id, out var branch))
         {
             _branch = branch;
             _stage = HutStage.ToBranch;
@@ -694,6 +707,12 @@ internal class Plan
     /// <summary>Сейчас укладывается спать — наверху стека задача сна.</summary>
     public bool IsSleeping => _urgent.Count > 0 && _urgent[^1] is SleepTask;
 
+    /// <summary>
+    /// У жителя в работе ветка (упала и ждёт его или он за ней идёт): такую работу отдых
+    /// не прерывает (см. <see cref="Human.Interrupt"/>).
+    /// </summary>
+    public bool HoldsBranch => Current is HutTask hut && hut.HasBranchInFlight;
+
     /// <summary>Задача сна уже есть в стеке (пусть и под отдыхом) — второй не кладём.</summary>
     private bool HasSleep => _urgent.Any(task => task is SleepTask);
 
@@ -733,9 +752,6 @@ internal class Plan
     /// <summary>Выбрасывает текущую (недостижимую) задачу из плана.</summary>
     public void DropTask(Human human)
     {
-        // Усталость здесь не фиксируем: брошенный отдых — это не «вернулся к делам», а
-        // «не дошёл». Текущий слой снимет следующий отдых; прежняя фиксация превращала
-        // вечерние 2 % в вечные 100 %, из которых сон вычитал всего 50 п.п.
         if (Current is SleepTask)
             _houseUnreachable = true;   // до дома не дойти — следующая попытка под кроной
 
@@ -875,6 +891,23 @@ internal class Human : Movable
     /// <summary>Усталость: 0 — отдохнул, 1 — предел. Сумма текущего и фиксированного слоёв.</summary>
     public double Fatigue => Vitals.Fatigue;
 
+    /// <summary>
+    /// Отдых уже «выпрошен», но житель ещё доводит ветку до склада: как только руки
+    /// освободятся, он сядет отдыхать (см. <see cref="Interrupt"/>).
+    /// </summary>
+    private bool _restPending;
+
+    /// <summary>
+    /// С веткой в руках или с недоведённым делом: пока это так, отдых не начинается.
+    /// </summary>
+    private bool HoldsBranch => Carried is not null || Plan.HoldsBranch;
+
+    /// <summary>
+    /// Отдыхать уже пора, но он отложен до склада: по этому HutTask не берёт следующую ветку
+    /// и даёт отдыху наконец случиться (см. <see cref="HutTask.IsDone"/>).
+    /// </summary>
+    internal bool RestWanted => _restPending;
+
     /// <summary>Фиксированная часть усталости: отдыхом не снимается, только сном.</summary>
     public double FatigueFixed => Vitals.FatigueFixed;
 
@@ -961,6 +994,7 @@ internal class Human : Movable
         // ночь: спать. Воду даём допить (30 секунд), иначе житель бросит водопой на полпути
         if (World.IsNight && !Plan.IsSleeping && activity != HumanActivity.Drinking)
         {
+            _restPending = false;   // ночью отдых — это и так сон
             Plan.Sleep();
             ResetPath();
             return;
@@ -977,11 +1011,23 @@ internal class Human : Movable
         // усталость: днём можно прерваться на отдых; ночью отдых — это и так сон.
         // Тряска дерева усталость тоже копит, поэтому «работа» здесь наравне с ходьбой.
         if (!World.IsNight && activity is HumanActivity.Walking or HumanActivity.Working && !Plan.IsDrinking
-            && Vitals.FatigueCurrent > Needs.REST_MIN_CURRENT
-            && Needs.Roll(Vitals.Fatigue, seconds))
+            && Vitals.FatigueCurrent > Needs.REST_MIN_CURRENT)
         {
-            Plan.Rest();
-            ResetPath();
+            // Ветка в работе — сначала склад, потом отдых: час тряски не бросаем на полпути
+            // (и упавшую ветку не оставляем лежать — её подберут только свои, но и носить
+            // её в руках на отдых незачем). Как только руки освободятся — садится сразу.
+            if (HoldsBranch)
+            {
+                _restPending = true;
+                return;
+            }
+
+            if (_restPending || Needs.Roll(Vitals.Fatigue, seconds))
+            {
+                _restPending = false;
+                Plan.Rest();
+                ResetPath();
+            }
         }
     }
 
@@ -994,13 +1040,10 @@ internal class Human : Movable
     /// <summary>Отдыхать: снимает ТЕКУЩИЙ слой усталости (зовёт <see cref="RestTask"/>).</summary>
     internal void Rest(double seconds) => Vitals.Rest(seconds);
 
-    /// <summary>Вернулся к делам: неснятая усталость становится фиксированной (зовёт <see cref="RestTask"/>).</summary>
-    internal void FixFatigue() => Vitals.Fix();
-
-    /// <summary>Заснуть: накопленное фиксируется, сон снимает до 50 п.п. шкалы (зовёт <see cref="SleepTask"/>).</summary>
+    /// <summary>Заснуть: текущий слой уходит на ночь целиком, сон снимает 20 п.п. (зовёт <see cref="SleepTask"/>).</summary>
     internal void BeginSleep() => Vitals.BeginSleep();
 
-    /// <summary>Спать (зовёт <see cref="SleepTask"/>): половина шкалы уходит по часам.</summary>
+    /// <summary>Спать (зовёт <see cref="SleepTask"/>): 20 п.п. шкалы уходят по часам.</summary>
     internal void Sleep(double seconds) => Vitals.Sleep(seconds);
 
     /// <summary>Проснуться (зовёт <see cref="SleepTask"/>).</summary>

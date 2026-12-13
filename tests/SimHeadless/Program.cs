@@ -239,8 +239,8 @@ public static class Program
             "в панели жителя видно, что он строится: шалаш");
         Check(!walkerInfo.Contains("Сейчас: гуляет") && !walkerInfo.Contains("Сейчас: плана нет"),
             "у жителя без шалаша есть занятие — добыча веток, а не прогулка");
-        Check(startSnapshot.Humans.All(h => !h.IsLying),
-            $"на старте дня жители стоят, а не лежат: лежащих {startSnapshot.Humans.Count(h => h.IsLying)}");
+        Check(startSnapshot.Humans.All(h => h.Pose == HumanPose.Standing),
+            $"на старте дня жители стоят: не стоящих {startSnapshot.Humans.Count(h => h.Pose != HumanPose.Standing)}");
 
         // 1. Пауза: карта замирает
         pause.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -812,58 +812,73 @@ public static class Program
         Check(Math.Abs(layered.FatigueFixed - 0.6) < 1e-9 && Math.Abs(layered.Fatigue - 0.6) < 1e-9,
             $"фиксированный слой отдых не снимает: усталость {layered.Fatigue:0.000}");
 
-        // вернулся к делам — накопленное фиксируется, ниже этого уровня усталость не опустится
-        layered.Walk(5000, thirst: 0);
-        var currentBeforeFix = layered.FatigueCurrent;
-        layered.Fix();
-        Check(layered.FatigueCurrent == 0 && Math.Abs(layered.FatigueFixed - (0.6 + currentBeforeFix)) < 1e-9,
-            $"возврат к делам фиксирует накопленное: {layered.FatigueFixed:0.000}");
+        // выше половины шкалы текущая усталость «застывает»: каждый процент сверх 50 %
+        // поднимает фиксированный слой на столько же, и отдыхом он уже не снимается
+        var chronic = new Needs();
+        chronic.Set(0, 0.4);                 // 40 % текущей — до половины ещё не застывает
+        chronic.Walk(5000, thirst: 0);       // +17 п.п. → 57 %: 7 из них уходят в фиксированный
+
+        var frozen = 0.4 + 5000 / Needs.FATIGUE_FULL_METERS - Needs.FIXED_FROM;
+        Check(Math.Abs(chronic.FatigueCurrent - (0.4 + 5000 / Needs.FATIGUE_FULL_METERS)) < 1e-9,
+            $"текущий слой копится как раньше: {chronic.FatigueCurrent:0.000}");
+        Check(Math.Abs(chronic.FatigueFixed - frozen) < 1e-9,
+            $"выше половины шкалы процент даёт процент в фиксированный: {chronic.FatigueFixed:0.000} (ждали {frozen:0.000})");
+
+        chronic.Rest(Needs.REST_FULL_SECONDS);
+        Check(chronic.FatigueCurrent == 0 && Math.Abs(chronic.Fatigue - frozen) < 1e-9,
+            $"отдохнул, но ниже нагулянного за половину не опустился: {chronic.Fatigue:0.000}");
+
+        // второй заход за половину за день снова прибавляет («каждый раз заново»)
+        chronic.Walk(20_000, thirst: 0);   // 0 → 68 %: в фиксированный ещё 18 п.п.
+        Check(Math.Abs(chronic.FatigueFixed - (frozen + 20_000 / Needs.FATIGUE_FULL_METERS - Needs.FIXED_FROM)) < 1e-9,
+            $"второй заход за половину прибавляет ещё: {chronic.FatigueFixed:0.000}");
 
         var asleep = new Needs();
-        asleep.Set(0.5, 1);
+        asleep.SetLayers(0.5, 1, 0);
         asleep.Grow(Needs.SLEEP_SECONDS, sleeping: true);
         asleep.BeginSleep();
         asleep.Sleep(Needs.SLEEP_SECONDS);
         Check(Math.Abs(asleep.Thirst - 0.5) < 1e-9, "во сне жажда не растёт");
-        Check(Math.Abs(asleep.Fatigue - 0.5) < 1e-9, $"8 ч сна снимают половину шкалы: {asleep.Fatigue:0.000}");
+        Check(Math.Abs(asleep.Fatigue - 0.8) < 1e-9, $"8 ч сна снимают 20 п.п. шкалы: {asleep.Fatigue:0.000}");
 
         var shortSleep = new Needs();
-        shortSleep.Set(0.5, 1);
+        shortSleep.SetLayers(0.5, 1, 0);
         shortSleep.BeginSleep();
         shortSleep.Sleep(4 * 3600);
-        Check(Math.Abs(shortSleep.Fatigue - 0.75) < 1e-9, $"4 ч сна снимают четверть шкалы: {shortSleep.Fatigue:0.000}");
+        Check(Math.Abs(shortSleep.Fatigue - 0.9) < 1e-9, $"4 ч сна снимают 10 п.п. шкалы: {shortSleep.Fatigue:0.000}");
 
         var longSleep = new Needs();
-        longSleep.Set(0.5, 1);
+        longSleep.SetLayers(0.5, 1, 0);
         longSleep.BeginSleep();
         longSleep.Sleep(16 * 3600);
-        Check(Math.Abs(longSleep.Fatigue - 0.5) < 1e-9, $"дольше 8 ч сна не снимает больше: {longSleep.Fatigue:0.000}");
+        Check(Math.Abs(longSleep.Fatigue - 0.8) < 1e-9, $"дольше 8 ч сна не снимает больше: {longSleep.Fatigue:0.000}");
 
-        // сон снимает долю ШКАЛЫ, а не долю накопленного: при 30 % за ночь уходит все 30 п.п.
-        // (в ноль), при 80 % — ровно 50 п.п., то есть остаётся 30 %, а не 40 %.
+        // сон снимает долю ШКАЛЫ, а не долю накопленного: при 10 % за ночь уходит все 10 п.п.
+        // (в ноль), при 80 % — ровно 20 п.п., то есть остаётся 60 %.
         var lightSleep = new Needs();
-        lightSleep.Set(0.5, 0.3);
+        lightSleep.SetLayers(0.5, 0.1, 0);
         lightSleep.BeginSleep();
         lightSleep.Sleep(Needs.SLEEP_SECONDS);
-        Check(lightSleep.Fatigue == 0, $"лёгкая усталость (30 %) за ночь уходит в ноль: {lightSleep.Fatigue:0.000}");
+        Check(lightSleep.Fatigue == 0, $"лёгкая усталость (10 %) за ночь уходит в ноль: {lightSleep.Fatigue:0.000}");
 
         var heavySleep = new Needs();
-        heavySleep.Set(0.5, 0.8);
+        heavySleep.SetLayers(0.5, 0.8, 0);
         heavySleep.BeginSleep();
         heavySleep.Sleep(Needs.SLEEP_SECONDS);
-        Check(Math.Abs(heavySleep.Fatigue - 0.3) < 1e-9,
-            $"сильная усталость (80 %) теряет ровно 50 п.п.: {heavySleep.Fatigue:0.000}");
+        Check(Math.Abs(heavySleep.Fatigue - 0.6) < 1e-9,
+            $"сильная усталость (80 %) теряет ровно 20 п.п.: {heavySleep.Fatigue:0.000}");
 
         // вчерашний сон не мешает сегодняшнему: новая ночь считает заново — от того,
-        // что накопилось за новый день (остаток после сна + полкилометра ходьбы)
+        // что осталось после сна (текущий слой за ночь уходит весь, а полкилометра ходьбы
+        // до половины шкалы не добирают и потому в фиксированный не попадают)
         longSleep.WakeUp();
         longSleep.Walk(500, thirst: 0);
         longSleep.BeginSleep();
         longSleep.Sleep(Needs.SLEEP_SECONDS);
 
-        var nextNight = 0.5 + 500 / Needs.FATIGUE_FULL_METERS - Needs.SLEEP_FATIGUE_DROP;
+        var nextNight = 0.8 - Needs.SLEEP_FATIGUE_DROP;
         Check(Math.Abs(longSleep.Fatigue - nextNight) < 1e-9,
-            $"следующая ночь снимает те же 50 п.п. от нового остатка: {longSleep.Fatigue:0.000} (ждали {nextNight:0.000})");
+            $"следующая ночь снимает те же 20 п.п. от нового остатка: {longSleep.Fatigue:0.000} (ждали {nextNight:0.000})");
 
         // вода по пути: освежает, но до 25 % — совсем напиться можно только на водопое
         var wade = new Needs();
@@ -949,8 +964,8 @@ public static class Program
         var restSnapshot = new EntitySnapshot();
         worldHost.UpdateSnapshot(restSnapshot);
 
-        Check(restSnapshot.Humans.FirstOrDefault(h => h.ObjectId == humanId).IsLying,
-            "отдыхающий житель помечен лежащим — спрайт повернётся на бок");
+        Check(restSnapshot.Humans.FirstOrDefault(h => h.ObjectId == humanId).Pose == HumanPose.Sitting,
+            "отдыхающий житель помечен сидящим — спрайт сядет, а не ляжет");
 
         var fatigueAtRest = human.Fatigue;
 
@@ -1729,6 +1744,9 @@ public static class Program
         // в проверках «без дома спит под кроной».
         CheckShelter(host, world, map, humanId);
 
+        // --- ветки: своя и чужая --------------------------------------------------
+        CheckBranchOwnership(world, map, humanId);
+
         host.StopAsync().GetAwaiter().GetResult();
         host.Dispose();
 
@@ -2092,7 +2110,57 @@ public static class Program
             $"после постройки житель стоит вне стен шалаша: {map[human.Id].Pos}");
     }
 
-    /// <summary>Случайная точка внутри площадки шалаша: там житель и складывает ветки.</summary>
+    /// <summary>
+    /// Чья ветка: вытрясенную жителем берёт только он, иначе час тряски пропадал даром —
+    /// стоит хозяину отойти отдохнуть, как ветку уносит сосед. В руках ветка больше не
+    /// чья-то, а после склада — снова ничья.
+    /// </summary>
+    private static void CheckBranchOwnership(World world, Map map, int humanId)
+    {
+        var humans = world.Objects.Values.OfType<Human>().ToList();
+
+        if (humans.Count < 2)
+        {
+            Check(false, "для проверки веток нужно два жителя");
+            return;
+        }
+
+        var own = humans[0];
+        var other = humans[1];
+
+        if (own.Id == humanId)
+            own = humans[^1];
+
+        // Место — мокрая точка: площадки под шалаш сухие, поэтому там точно нет чужого склада,
+        // а ветки с чужого склада не берут — иначе проверка меряла бы не то правило.
+        var point = world.NearestWaterPoint(map[own.Id].Pos);
+
+        Check(!point.IsInvalid(), "для проверки веток нашлось место вне складов");
+
+        if (point.IsInvalid())
+            return;
+
+        var branch = world.SpawnBranchAt(point, own.Id);
+
+        Check(branch.Owner == own.Id, $"у вытрясенной ветки есть хозяин: {own.Name}");
+        Check(!world.NearestBranch(point, null, other.Id, out var stolen) || stolen != branch,
+            $"чужую ветку не берут: {other.Name} её не выбирает");
+        Check(world.NearestBranch(point, null, own.Id, out var mine) && mine == branch,
+            "свою ветку хозяин узнаёт и идёт за ней");
+
+        branch.Take();
+        Check(!branch.IsFree && branch.Owner == Branch.NO_OWNER,
+            "ветка в руках больше не чья-то: она уже не валяется");
+
+        branch.Put(point);
+        Check(branch.Owner == Branch.NO_OWNER && world.NearestBranch(point, null, other.Id, out var shelved)
+                && shelved == branch,
+            "после склада ветка снова ничья: её может взять кто угодно");
+    }
+
+    /// <summary>
+    /// Случайная точка внутри площадки шалаша: там житель и складывает ветки.
+    /// </summary>
     private static Point BranchIn(Sim.Geometry.Rect site)
     {
         return new Point(

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Microsoft.Extensions.Logging;
 using Sim.Geometry;
@@ -70,6 +71,7 @@ internal class EntityBuilder
         // время суток — до проверки готовности: тинт дня/ночи нужен и в первом кадре
         snapshot.Daylight = world.Daylight;
         snapshot.WorldHours = world.HoursOfDay;
+        snapshot.WorldSeconds = world.TimeSeconds;
 
         if (!WorldReady)
             return snapshot;
@@ -88,11 +90,12 @@ internal class EntityBuilder
                 continue;
 
             var absRect = rect.ToEntityRect(settings);
-            var lying = IsLying(human);
+            var pose = Pose(human);
+            var action = Action(human, rect.Pos);
 
             if (human.Path is Path path)
             {
-                snapshot.Add(new HumanEntity(human.Id, absRect, human.Name, lying));
+                snapshot.Add(new HumanEntity(human.Id, absRect, human.Name, pose, action));
 
                 // траектории можно выключить кнопкой: тогда их и не собираем — на большой
                 // карте сегментов маршрутов сотни, и строить их в каждом кадре впустую обидно
@@ -103,8 +106,16 @@ internal class EntityBuilder
             {
                 // отдыхающего дома не рисуем: его прямоугольник стоит у стены, внутри дома
                 // он не влезает (дом непроходим) — на карте он был бы точкой у порога
-                snapshot.Add(new HumanEntity(human.Id, absRect, human.Name, lying));
+                snapshot.Add(new HumanEntity(human.Id, absRect, human.Name, pose, action));
             }
+        }
+
+        // деревья, которые трясут: по ним рендер качает крону (в самой кроне этого нет —
+        // неподвижные препятствия собраны один раз и не пересобираются)
+        foreach (var tree in world.Trees)
+        {
+            if (tree.IsShaking(world.TimeSeconds))
+                snapshot.AddShakenTree(tree.Id);
         }
 
         _branches.Clear();
@@ -113,7 +124,7 @@ internal class EntityBuilder
         {
             var rect = new Rect(branch.Pos, branch.Size).ToEntityRect(settings);
 
-            _branches.Add(new BranchEntity(branch.Id, rect, !branch.IsFree));
+            _branches.Add(new BranchEntity(branch.Id, rect, !branch.IsFree, FallHeight(branch)));
         }
 
         snapshot.AddRange(_branches);
@@ -122,11 +133,57 @@ internal class EntityBuilder
     }
 
     /// <summary>
-    /// Лежит ли житель на карте: отдых и сон — это лежачая поза, а дорога к постели — ещё нет
-    /// (в пути активность <c>Walking</c>, хотя задача уже «отдых» или «сон»).
+    /// Насколько ветка ещё выше своего места (в клетках): пока она летит с кроны, рендер
+    /// поднимает её над землёй. Считается здесь, а не в рендере: только у снапшота есть
+    /// часы мира и пересчёт координат в клетки.
     /// </summary>
-    private static bool IsLying(Human human) =>
-        human.Activity is HumanActivity.Resting or HumanActivity.Sleeping;
+    private int FallHeight(Branch branch)
+    {
+        if (!branch.IsFree)
+            return 0;
+
+        var remainder = branch.FallRemainder(world.TimeSeconds);
+
+        if (remainder <= 0)
+            return 0;
+
+        var height = (branch.Pos.Y - branch.FallFrom.Y) * settings.MapHeight * remainder;
+
+        return Math.Max(0, (int)Math.Round(height));
+    }
+
+    /// <summary>
+    /// Поза жителя на карте: отдыхает — сидит, спит — лежит, остальное — стоит. Дорога
+    /// к постели — это ещё не сон (в пути активность <c>Walking</c>, хотя задача уже «сон»).
+    /// </summary>
+    private static HumanPose Pose(Human human) => human.Activity switch
+    {
+        HumanActivity.Resting => HumanPose.Sitting,
+        HumanActivity.Sleeping => HumanPose.Lying,
+        _ => HumanPose.Standing,
+    };
+
+    /// <summary>
+    /// Что житель делает — для анимации. «Идёт» — только если с прошлого снапшота он правда
+    /// сдвинулся: иначе упёршийся в стену житель шагал бы на месте.
+    /// </summary>
+    private HumanAction Action(Human human, Point pos)
+    {
+        var moved = _lastPositions.TryGetValue(human.Id, out var previous) && previous != pos;
+
+        _lastPositions[human.Id] = pos;
+
+        return human.Activity switch
+        {
+            HumanActivity.Working => HumanAction.Shaking,
+            HumanActivity.Drinking => HumanAction.Drinking,
+            HumanActivity.Walking => moved ? HumanAction.Walking : HumanAction.Idle,
+            _ => HumanAction.Idle,
+        };
+    }
+
+    /// <summary>Где житель был в прошлом снапшоте: по этому видно, идёт он или стоит.</summary>
+    private readonly Dictionary<int, Point> _lastPositions = [];
 
     /// <summary>
     /// Собрать неподвижное и список подвижных. Пересобирается, когда меняется состав карты

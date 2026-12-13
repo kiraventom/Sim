@@ -134,7 +134,8 @@ public partial class MainWindow : Window
         {
             UpdateSnapshot = worldHost.UpdateSnapshot,
             GetSnapshotVersion = () => worldHost.SnapshotVersion,
-            GetSelectedObjectId = () => worldHost.SelectedObjectId
+            GetSelectedObjectId = () => worldHost.SelectedObjectId,
+            GetSpeed = () => worldHost.SpeedMultiplier
         };
 
         InitRenderer(MapRenderer, worldHost, MapImage.InvalidateVisual);

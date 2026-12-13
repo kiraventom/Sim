@@ -9,6 +9,7 @@ public class EntitySnapshot
     private readonly List<HumanEntity> _humans = new();
     private readonly List<BuildingEntity> _buildings = new();
     private readonly List<BranchEntity> _branches = new();
+    private readonly List<int> _shakenTrees = new();
 
     public IReadOnlyList<ObstacleEntity> Obstacles => _obstacles;
     public IReadOnlyList<PathPartEntity> PathParts => _pathParts;
@@ -17,6 +18,18 @@ public class EntitySnapshot
 
     /// <summary>Ветки: лежат на земле или едут в руках. Их место меняется каждый тик.</summary>
     public IReadOnlyList<BranchEntity> Branches => _branches;
+
+    /// <summary>
+    /// Деревья, которые прямо сейчас трясут (по id препятствия): рендер по ним качает
+    /// крону. Список короткий (один-два на весь мир), поэтому без множеств и словарей.
+    /// </summary>
+    public IReadOnlyList<int> ShakenTrees => _shakenTrees;
+
+    /// <summary>
+    /// Время мира в секундах — часы анимации. По нему рендер считает фазу качания
+    /// и полёта ветки, поэтому на паузе картинка замирает вместе с миром.
+    /// </summary>
+    public double WorldSeconds { get; set; }
 
     /// <summary>
     /// Освещённость мира: 0 — ночь, 1 — ровный день (см. <see cref="Sim.Model.DayNight"/>).
@@ -41,6 +54,7 @@ public class EntitySnapshot
     internal void Add(BuildingEntity building) => _buildings.Add(building);
     internal void Add(BranchEntity branch) => _branches.Add(branch);
     internal void AddRange(IEnumerable<BranchEntity> branches) => _branches.AddRange(branches);
+    internal void AddShakenTree(int id) => _shakenTrees.Add(id);
 
     internal void Clear()
     {
@@ -49,6 +63,7 @@ public class EntitySnapshot
         _humans.Clear();
         _buildings.Clear();
         _branches.Clear();
+        _shakenTrees.Clear();
     }
 
     internal void CloneFrom(EntitySnapshot source)
@@ -60,8 +75,10 @@ public class EntitySnapshot
         _humans.AddRange(source.Humans);
         _buildings.AddRange(source.Buildings);
         _branches.AddRange(source.Branches);
+        _shakenTrees.AddRange(source.ShakenTrees);
 
         Daylight = source.Daylight;
         WorldHours = source.WorldHours;
+        WorldSeconds = source.WorldSeconds;
     }
 }

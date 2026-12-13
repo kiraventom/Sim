@@ -63,7 +63,15 @@ internal static class MapShot
         }
 
         foreach (var entity in snapshot.Branches)
-            props.Add(new Prop(entity.Rect.Bottom, SpriteKind.Branch, entity.ObjectId, ToScreen(entity.Rect, scale)));
+        {
+            var lifted = entity.FallHeight > 0
+                ? new Sim.Geometry.RectI(
+                    new Sim.Geometry.PointI(entity.Rect.TopLeft.X, entity.Rect.TopLeft.Y - entity.FallHeight),
+                    entity.Rect.Size)
+                : entity.Rect;
+
+            props.Add(new Prop(entity.Rect.Bottom, SpriteKind.Branch, entity.ObjectId, ToScreen(lifted, scale)));
+        }
 
         props.Sort((a, b) => a.Depth.CompareTo(b.Depth));
 
@@ -94,7 +102,10 @@ internal static class MapShot
         }
 
         foreach (var human in snapshot.Humans)
-            SpritePainter.DrawHuman(canvas, ToScreen(human.Rect, scale), Brushes.Human, human.IsLying, human.ObjectId);
+        {
+            SpritePainter.DrawHuman(canvas, ToScreen(human.Rect, scale), Brushes.Human,
+                human.Pose, human.ObjectId, human.Action, (float)snapshot.WorldSeconds);
+        }
 
         canvas.DrawText(caption, 12, Size - 14, Caption, Ink);
 

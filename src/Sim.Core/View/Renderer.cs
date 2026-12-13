@@ -30,6 +30,22 @@ public abstract class Renderer
     /// <summary>Подпись у выделенного объекта: по умолчанию id, но обычно имя.</summary>
     public Func<int, string> LabelFor { get; init; } = id => id.ToString();
 
+    /// <summary>
+    /// Текущее ускорение мира: рендерер спрашивает у хоста, чтобы не рисовать анимации
+    /// там, где их всё равно не видно (см. <see cref="AnimatedSpeedLimit"/>).
+    /// </summary>
+    public Func<double> GetSpeed { get; init; } = () => 1;
+
+    /// <summary>Рисовать ли анимации: шаг, тряску деревьев, падение веток.</summary>
+    public bool ShowAnimations { get; set; } = true;
+
+    /// <summary>
+    /// Выше этого ускорения мира анимации не рисуем: на ×16 кадр не успевает за миром,
+    /// и дёргающиеся фигуры читаются хуже статичных. Сравнение — по ускорению хоста,
+    /// а не по кадрам: иначе на паузе анимации бы шли, а в мире — нет.
+    /// </summary>
+    public const double AnimatedSpeedLimit = 8;
+
     private long LastDrawnVersion = -1;
 
     // --- замеры отрисовки --------------------------------------------------
@@ -403,7 +419,8 @@ public abstract class Renderer
         // они в общей очереди «стоящего на земле», а не в слое воды/маршрутов.
         foreach (var entity in _snapshot.Branches)
         {
-            var ground = ToScreenRect(entity.Rect);
+            // ветка, которая ещё летит с кроны, рисуется выше своего места: это видно
+            var ground = ToScreenRect(Lifted(entity.Rect, Animated ? entity.FallHeight : 0));
 
             if (!IsSpriteVisible(ground, SpritePainter.UpFactor(SpriteKind.Branch), visible))
                 continue;
@@ -411,6 +428,10 @@ public abstract class Renderer
             _props.Add(new Prop(entity.Rect.Bottom, entity.ObjectId, PropKind.Branch, ground));
         }
     }
+
+    /// <summary>Прямоугольник, поднятый над землёй (ветка ещё летит с кроны).</summary>
+    private static RectI Lifted(RectI rect, int height) =>
+        height <= 0 ? rect : new RectI(new PointI(rect.TopLeft.X, rect.TopLeft.Y - height), rect.Size);
 
     /// <summary>
     /// Попадает ли спрайт в кадр: фигура стоит на земле и уходит вверх, поэтому проверять
@@ -437,7 +458,8 @@ public abstract class Renderer
                     Brushes.ObstaclePaint(ObstacleKind.Forest, selected),
                     selected ? Brushes.SelectedForestEdge : Brushes.ForestEdge,
                     Brushes.ObstaclePaint(ObstacleKind.Trunk, selected),
-                    prop.Id);
+                    prop.Id,
+                    ShakeOf(prop.Id));
                 break;
 
             case PropKind.Rock:
@@ -486,7 +508,7 @@ public abstract class Renderer
     /// <summary>
     /// Жители — поверх всего: под кроной человека иначе не видно, а именно за ними и следят.
     /// Фигура у жителя одна и та же, меняется только цвет (выбранный — светлее);
-    /// отдыхающий или спящий лежит, а не стоит (см. <see cref="SpritePainter.DrawHuman"/>).
+    /// отдыхающий сидит, спящий лежит, а идущий шагает (см. <see cref="SpritePainter.DrawHuman"/>).
     /// </summary>
     private void DrawHumans(int selectedObjectId, SKCanvas canvas)
     {
@@ -497,12 +519,50 @@ public abstract class Renderer
 
             SpritePainter.DrawHuman(canvas, rect,
                 isSelected ? Brushes.SelectedHuman : Brushes.Human,
-                entity.IsLying, entity.ObjectId);
+                entity.Pose, entity.ObjectId,
+                Animated ? entity.Action : HumanAction.Idle,
+                Phase);
 
             if (isSelected)
                 DrawLabelAboveSprite(canvas, rect,
-                    SpritePainter.UpFactor(SpriteKind.Human, entity.IsLying), entity.ObjectId);
+                    SpritePainter.UpFactor(SpriteKind.Human, entity.Pose), entity.ObjectId);
         }
+    }
+
+    /// <summary>
+    /// Считаем ли анимации в этом кадре: на ускорении выше <see cref="AnimatedSpeedLimit"/>
+    /// фигуры рисуются в статичных позах.
+    /// </summary>
+    private bool Animated => ShowAnimations && GetSpeed() <= AnimatedSpeedLimit;
+
+    /// <summary>
+    /// Часы анимации — время мира из снапшота. Поэтому на паузе картинка замирает вместе
+    /// с миром, а на ускорении анимация идёт вместе с ним.
+    /// </summary>
+    private float Phase => (float)_snapshot.WorldSeconds;
+
+    /// <summary>
+    /// Качание трясущегося дерева: −1…1, у каждого дерева своя фаза. Дерево узнаёт от
+    /// снапшота, что его трясут (см. <c>EntitySnapshot.ShakenTrees</c>).
+    /// </summary>
+    private float ShakeOf(int id)
+    {
+        if (!Animated || !IsShaken(id))
+            return 0f;
+
+        return MathF.Sin(Phase * 7f + id % 17);
+    }
+
+    /// <summary>Трясут ли это дерево прямо сейчас (список короткий, словарь не нужен).</summary>
+    private bool IsShaken(int id)
+    {
+        foreach (var shaken in _snapshot.ShakenTrees)
+        {
+            if (shaken == id)
+                return true;
+        }
+
+        return false;
     }
 
     /// <summary>Подпись — над верхом спрайта, а не над подошвой: иначе текст закрывал бы объект.</summary>
