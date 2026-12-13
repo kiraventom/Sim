@@ -28,6 +28,7 @@ internal class ObjectInfoBuilder(Map map, WorldSettings settings)
                 h.Fatigue,
                 h.FatigueFixed,
                 Shelter(h),
+                h.PerkText,
                 h.Path?.Start.ToEntityPoint(settings) ?? PointI.INVALID,
                 h.Path?.End.ToEntityPoint(settings) ?? PointI.INVALID).Text,
             Hut hut => new HutInfo(hut.Id, hut.Owner?.Name).Text,

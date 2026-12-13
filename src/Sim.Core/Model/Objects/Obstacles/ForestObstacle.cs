@@ -52,14 +52,14 @@ internal sealed class ForestObstacle(int id, IReadOnlyList<Rect> parts) : Obstac
     private const double DROP_CHANCE_PER_SECOND = 1.0 / 60;
 
     /// <summary>Свой срок созревания этой ветки (секунды), с разбросом по id.</summary>
-    private readonly double _cycleSeconds = NATURAL_SECONDS * (1 - CYCLE_SPREAD + 2 * CYCLE_SPREAD * Hash01(id));
+    private readonly double _cycleSeconds = NATURAL_SECONDS * (1 - CYCLE_SPREAD + 2 * CYCLE_SPREAD * Hash.Unit(id));
 
     /// <summary>
     /// Насколько ветка «созрела»: 0 — только что упала предыдущая, 1 — 100 %, падает
     /// в течение минуты. Стартовое значение тоже из id: иначе в первый день все деревья
     /// на карте созрели бы одновременно.
     /// </summary>
-    public double BranchCharge { get; private set; } = Hash01(id * 31 + 7);
+    public double BranchCharge { get; private set; } = Hash.Unit(id * 31 + 7);
 
     public override ObstacleKind Kind => ObstacleKind.Forest;
     public override bool IsPassable => true;
@@ -171,16 +171,4 @@ internal sealed class ForestObstacle(int id, IReadOnlyList<Rect> parts) : Obstac
 
     /// <summary>Тестовый крючок: поставить созревание ветки (нужно --probe и --shelter).</summary>
     internal void SetBranchCharge(double charge) => BranchCharge = Math.Clamp(charge, 0, 1);
-
-    /// <summary>Детерминированное число 0…1 по id — фаза дерева без лишних бросков RND.</summary>
-    private static double Hash01(int id)
-    {
-        var hash = (uint)id * 2654435761u;
-
-        hash ^= hash >> 15;
-        hash *= 2246822519u;
-        hash ^= hash >> 13;
-
-        return (hash % 100_000) / 100_000.0;
-    }
 }

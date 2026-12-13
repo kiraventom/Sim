@@ -210,11 +210,16 @@ internal static class Shelter
             if (!human.Homeless)
                 ++stuck;
 
-            Console.WriteLine($"  {human.Name,-18} {human.CurrentTaskTitle,-26} {state}");
+            // Перк видно рядом с делом: ленивый берётся только за лежащие ветки
+            var perk = human.IsLazy ? $" ({human.PerkText})" : "";
+
+            Console.WriteLine($"  {human.Name,-18} {human.CurrentTaskTitle,-26} {state}{perk}");
         }
 
         var built = world.Huts.Count;
         var hutsWithOwner = world.Huts.Count(h => h.Owner is not null);
+        var lazyHumans = world.Objects.Values.OfType<Human>().Count(h => h.IsLazy);
+        var lazyWithHut = world.Objects.Values.OfType<Human>().Count(h => h.IsLazy && !h.Homeless);
 
         if (!string.IsNullOrEmpty(shot))
         {
@@ -230,6 +235,8 @@ internal static class Shelter
         Console.WriteLine();
         Console.WriteLine($"итог: шалашей {built} на {total} жителей (с хозяином {hutsWithOwner}), "
             + $"веток упало {world.BranchesDropped}, на земле осталось {world.BranchesOnGround}");
+        Console.WriteLine($"ленивых {lazyHumans}, из них с шалашом {lazyWithHut}"
+            + " (без шалаша спать негде: ночь проходит в отдыхе)");
         Console.WriteLine($"тряска: двое на одном дереве — {sharedShake} раз; "
             + $"от своего места до дерева {(shakeSamples == 0 ? "—" : $"{shakeMetres / shakeSamples:0.#} м в среднем, {shakeMetresMax:0.#} м максимум")}");
 

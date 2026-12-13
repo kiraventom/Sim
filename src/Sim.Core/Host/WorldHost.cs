@@ -255,6 +255,11 @@ internal class WorldHost(
 
     public string GetWorldInfo()
     {
+        // Ленивых считаем здесь, а не в шаблоне: строка в панели и так длинная,
+        // а по числу видно, почему часть жителей не трясёт деревья (см. Perks)
+        var humans = world.Objects.Values.OfType<Human>().ToList();
+        var lazy = humans.Count(human => human.IsLazy);
+
         return
             $"""
             Пауза: {_isPaused}
@@ -263,7 +268,7 @@ internal class WorldHost(
             {TickInfo}
             {PlannerInfo}
             Карта: {settings.MapWidth}×{settings.MapHeight} клеток
-            Жителей: {world.Objects.Values.OfType<Human>().Count()}
+            Жителей: {humans.Count}, из них ленивых {lazy}
             Ветки: на земле {world.BranchesOnGround}, упало за всё время {world.BranchesDropped}, шалашей {world.Huts.Count}
             Течение реки: {(settings.RiverCurrent ? "вкл" : "выкл")}
             Препятствий: {_landscapeInfo}
@@ -483,10 +488,25 @@ internal class WorldHost(
 
         PlaceResidents();
 
+        // Последним: сюда лезут ветки, а все броски RND при расстановке мира (ландшафт,
+        // жители) должны остаться в прежнем порядке (см. World.PutInitialBranches)
+        PlaceInitialBranches();
+
         entityBuilder.SelectedObjectId = -1;
         entityBuilder.WorldReady = true;
 
         logger.LogInformation("Карта {Width}x{Height}, местность: {Landscape}", settings.MapWidth, settings.MapHeight, _landscapeInfo);
+    }
+
+    /// <summary>
+    /// Ветки под деревьями — то, что лежало в лесу до прихода людей
+    /// (см. <see cref="World.PutInitialBranches"/>). Без них первый час мира уходит на тряску.
+    /// </summary>
+    private void PlaceInitialBranches()
+    {
+        var placed = world.PutInitialBranches(World.INITIAL_BRANCH_SHARE);
+
+        logger.LogInformation("Ветки под деревьями: {Placed} на {Trees} деревьев", placed, world.Trees.Count);
     }
 
     private void PlaceObstacles()

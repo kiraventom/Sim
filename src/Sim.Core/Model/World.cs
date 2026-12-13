@@ -281,6 +281,61 @@ internal class World
         return branch;
     }
 
+    /// <summary>
+    /// Сколько веток лежит под деревьями к приходу людей: четверть деревьев.
+    ///
+    /// Мир начинается не с пустого леса: ветки, которые дерево сбросило за прошлые недели
+    /// (само оно роняет одну раз в две недели), уже лежат на земле. Иначе первый час житель
+    /// только и делает, что трясёт дерево ради одной ветки, а «взять готовое»
+    /// — обычная работа с растительным мусором.
+    /// </summary>
+    public const double INITIAL_BRANCH_SHARE = 0.25;
+
+    /// <summary>
+    /// Разложить ветки под деревьями — те, что лежали там до появления людей.
+    ///
+    /// Зовётся один раз при расстановке мира, ПОСЛЕ жителей: генерация тратит броски
+    /// <see cref="RND"/>, и вставь их раньше — на том же сиде поехала бы вся карта.
+    /// Ветка при этом не «падает»: она лежит с самого начала и ничья
+    /// (<see cref="BranchesDropped"/> не растёт — это не падение при жителях).
+    /// </summary>
+    /// <returns>Сколько веток удалось положить.</returns>
+    public int PutInitialBranches(double share)
+    {
+        if (_trees.Count == 0 || share <= 0)
+            return 0;
+
+        var wanted = Math.Clamp((int)Math.Round(_trees.Count * share), 0, _trees.Count);
+
+        // Деревья перебираем в случайном порядке: список идёт от левого верхнего угла карты,
+        // и ветки под первыми по списку легли бы в один угол — это выглядело бы складом
+        var order = new int[_trees.Count];
+
+        for (int i = 0; i < order.Length; ++i)
+            order[i] = i;
+
+        for (int i = order.Length - 1; i > 0; --i)
+        {
+            var j = RND.Int(i + 1);
+            (order[i], order[j]) = (order[j], order[i]);
+        }
+
+        var placed = 0;
+
+        for (int i = 0; i < wanted; ++i)
+        {
+            var point = BranchPoint(_trees[order[i]]);
+
+            if (point.IsInvalid())
+                continue;
+
+            PutBranchAt(point);
+            ++placed;
+        }
+
+        return placed;
+    }
+
     /// <summary>Куда падает ветка: полоса у основания ствола, где можно стоять.</summary>
     public Point BranchPoint(ForestObstacle tree)
     {
@@ -605,22 +660,34 @@ internal class World
     /// </summary>
     internal Branch SpawnBranchAt(Point point, int ownerId = Branch.NO_OWNER)
     {
+        if (ownerId == Branch.NO_OWNER)
+            return PutBranchAt(point);
+
         var branch = new Branch(Ids.NewTransientId(), Settings);
 
-        if (ownerId == Branch.NO_OWNER)
-        {
-            branch.Put(point);
-        }
-        else
-        {
-            // без падения: ветка уже лежит, но она чья-то
-            branch.Drop(point, Point.INVALID, ownerId, double.NegativeInfinity);
-        }
-
+        // без падения: ветка уже лежит, но она чья-то
+        branch.Drop(point, Point.INVALID, ownerId, double.NegativeInfinity);
         _branches.Add(branch);
 
         return branch;
     }
+
+    /// <summary>Положить на землю новую ничью ветку — она лежит с этого момента, а не падает.</summary>
+    private Branch PutBranchAt(Point point)
+    {
+        var branch = new Branch(Ids.NewTransientId(), Settings);
+
+        branch.Put(point);
+        _branches.Add(branch);
+
+        return branch;
+    }
+
+    /// <summary>
+    /// Тестовый крючок: убрать с земли все ветки. Нужно --probe: ленивый житель без
+    /// добычи (см. <see cref="Perks"/>) должен бродить, а не идти к дереву.
+    /// </summary>
+    internal void ClearBranches() => _branches.RemoveAll(branch => branch.IsFree);
 
     /// <summary>Тестовый крючок: поставить созревание ветки у дерева (--probe, --shelter).</summary>
     internal void SetBranchCharge(ForestObstacle tree, double charge) => tree.SetBranchCharge(charge);

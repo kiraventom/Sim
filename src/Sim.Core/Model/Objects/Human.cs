@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -51,6 +52,15 @@ internal abstract class HumanTask(World world, Map map)
     /// <summary>Дом ближе этого — идти к нему, а не отдыхать/спать на месте.</summary>
     public const double HOME_RANGE_METERS = 30;
 
+    /// <summary>
+    /// Сколько секунд мира житель идёт к своей постели (в шалаш или под крону), прежде чем
+    /// бросить это и устроиться там, где стоит. Дом обычно ближе 100 м (минута-две хода),
+    /// так что десять минут — это уже «не дойти»: маршрут не строится или дорогу перекрыли
+    /// насовсем. Без этого житель, которому точка под кроной не далась, ходил бы к ней
+    /// весь день и ни разу не сел.
+    /// </summary>
+    public const double BED_SEARCH_SECONDS = 10 * 60;
+
     /// <summary>Житель уже вплотную к дому: можно заходить внутрь.</summary>
     protected bool IsNearHouse(Human human)
     {
@@ -97,6 +107,9 @@ internal class RestTask(World world, Map map) : HumanTask(world, map)
     private bool _crownSearched;
     private Point? _crown;
 
+    /// <summary>Сколько уже идёт к месту отдыха — по нему срабатывает «сяду где стою».</summary>
+    private double _toPlace;
+
     public override string Title =>
         _atHome ? "отдыхает дома" : _underCrown ? "отдыхает под деревом" : _resting ? "отдыхает" : "идёт отдыхать";
 
@@ -125,9 +138,15 @@ internal class RestTask(World world, Map map) : HumanTask(world, map)
                 return pos;
             }
 
-            _resting = CMP.Equals(pos, crown);
-            _underCrown = _resting;
-            return crown;
+            // до места под кроной не дойти — садимся там, где встали: отдых нужен
+            // не «именно под деревом», а сейчас (см. HumanTask.BED_SEARCH_SECONDS)
+            _resting = CMP.Equals(pos, crown) || _toPlace > BED_SEARCH_SECONDS;
+
+            if (_resting && !CMP.Equals(pos, crown))
+                World.Logger.LogDebug("{Name} устал искать место под кроной — отдыхает где стоит", human.Name);
+
+            _underCrown = CMP.Equals(pos, crown);
+            return _resting ? pos : crown;
         }
 
         // дом далеко — отдыхаем на месте: это и есть «остановиться в случайном месте»
@@ -158,7 +177,10 @@ internal class RestTask(World world, Map map) : HumanTask(world, map)
     {
         // пока идёт к дому или под дерево — не отдыхает
         if (!_resting)
+        {
+            _toPlace += World.DeltaSeconds;
             return false;
+        }
 
         human.Rest(World.DeltaSeconds);
 
@@ -177,51 +199,78 @@ internal class RestTask(World world, Map map) : HumanTask(world, map)
 }
 
 /// <summary>
-/// Ночной сон: 8 часов. Есть дом — житель идёт домой и спит внутри (на карте его не видно).
-/// Не дошёл (маршрут не строится, идёт слишком долго) — ночует как бездомный: идёт под дерево
-/// (место под кроной выбирает <see cref="World.CrownBedPoint"/>), а если деревьев нет — спит
-/// где придётся, но не в воде.
+/// Ночной сон — восемь часов и **только в шалаше** (или в доме).
 ///
-/// Считаются только те тики, когда он уже лёг: пока идёт, он не спит. Поэтому прерывание
+/// Под деревом спать больше нельзя: место у ствола, которым жители пользовались, пока
+/// жилья не было, — не постель. Житель без шалаша ночует там же, под кроной, но СИДЯ:
+/// это отдых, а не сон, и фиксированный слой усталости за такую ночь не снимается вовсе
+/// (его снимает только сон, см. <see cref="Needs.Sleep"/>). Отсюда и правило: пока шалаш
+/// не построен, полноценно выспаться негде, и недосып копится день за днём.
+///
+/// Дом недоступен (маршрут не строится, идёт слишком долго) — та же ночь без сна под кроной
+/// (место выбирает <see cref="World.CrownBedPoint"/>); деревьев нет — ночует где встал,
+/// но не в воде.
+///
+/// Считаются только те тики, когда он уже улёгся: пока идёт, он не спит. Поэтому прерывание
 /// (например, жажда) не «съедает» сон — после водопоя он продолжается с того же места,
 /// пока не набежит 8 часов.
 /// </summary>
 internal class SleepTask(World world, Map map, bool houseUnreachable = false) : HumanTask(world, map)
 {
-    /// <summary>
-    /// Сколько секунд мира житель идёт к своей постели, прежде чем бросить это и лечь где
-    /// получится. Дом обычно ближе 100 м (минута-две хода), так что десять минут — это уже
-    /// «не дойти»: маршрут не строится или дорогу перекрыли насовсем.
-    /// </summary>
-    public const double BED_SEARCH_SECONDS = 10 * 60;
-
     /// <summary>Сколько уже проспал — в секундах (те же грабли, что в <see cref="RestTask"/>).</summary>
     private double _slept;
 
-    /// <summary>Сколько уже идёт к своей постели.</summary>
+    /// <summary>Сколько уже идёт к своей постели (или к месту под кроной).</summary>
     private double _toBed;
 
-    private bool _asleep;
+    /// <summary>Дошёл до места: лёг в шалаше или сел под кроной (или бросил искать, см. <see cref="_noPlace"/>).</summary>
+    private bool _atPlace;
+
+    /// <summary>Лежит в своём шалаше: только там человек и спит.</summary>
+    private bool _inHouse;
+
+    /// <summary>Ночует под кроной (для подписи в панели).</summary>
+    private bool _underCrown;
+
+    /// <summary>Спать негде: жилья нет (или до него не дойти) — ночь проходит в отдыхе.</summary>
+    private bool _bedless;
+
+    /// <summary>Искать место надоело — ночуем там, где встали.</summary>
+    private bool _noPlace;
+
     private bool _bedSearched;
     private Point? _bed;
 
-    /// <summary>Идём к своему дому; false — дом недоступен, ночуем где получится.</summary>
+    /// <summary>Идём к своему дому; false — дом недоступен, ночуем под кроной.</summary>
     private bool _useHouse = !houseUnreachable;
 
-    public override string Title => _asleep ? "спит" : "идём спать";
+    public override string Title => _inHouse
+        ? "спит"
+        : _bedless
+            ? _atPlace
+                ? _underCrown ? "ночует под кроной" : "ночует без шалаша"
+                : "идёт ночевать"
+            : "идём спать";
 
-    public override HumanActivity Activity => _asleep ? HumanActivity.Sleeping : HumanActivity.Walking;
+    public override HumanActivity Activity => _inHouse
+        ? HumanActivity.Sleeping
+        : _atPlace && _bedless ? HumanActivity.Resting : HumanActivity.Walking;
 
     public override Point GetTargetPoint(Human human)
     {
         var pos = Map[human.Id].Pos;
-        _asleep = false;
 
-        if (_useHouse && !human.Homeless)
+        _atPlace = false;
+        _inHouse = false;
+        _underCrown = false;
+        _bedless = human.Homeless || !_useHouse;
+
+        if (!_bedless)
         {
             if (!human.IsOutside)
             {
-                _asleep = true;
+                _inHouse = true;
+                _atPlace = true;
                 return pos;
             }
 
@@ -229,7 +278,15 @@ internal class SleepTask(World world, Map map, bool houseUnreachable = false) : 
                 return Map[human.House.Id].Pos;
 
             human.Enter(human.House);
-            _asleep = true;
+            _inHouse = true;
+            _atPlace = true;
+            return pos;
+        }
+
+        // искать место под кроной надоело — ночь проходит там, где житель встал
+        if (_noPlace)
+        {
+            _atPlace = true;
             return pos;
         }
 
@@ -239,34 +296,59 @@ internal class SleepTask(World world, Map map, bool houseUnreachable = false) : 
             _bed = World.CrownBedPoint(pos, human.Id);
         }
 
-        // леса на карте нет — спим где стоим; в воде не спим, сначала выходим на сушу
+        // леса на карте нет — ночуем где стоим; в воде не ночуем, сначала выходим на сушу
         if (_bed is not Point bed || bed.IsInvalid())
         {
             var dry = DryGround(pos);
 
-            _asleep = CMP.Equals(pos, dry);
+            _atPlace = CMP.Equals(pos, dry);
             return dry;
         }
 
-        _asleep = CMP.Equals(pos, bed);
+        _atPlace = CMP.Equals(pos, bed);
+        _underCrown = _atPlace;
         return bed;
     }
 
     public override bool IsDone(Human human)
     {
-        if (!_asleep)
+        if (!_atPlace)
         {
-            // идём к постели слишком долго — значит не дойти: дальше ночуем под кроной
             _toBed += World.DeltaSeconds;
 
-            if (_useHouse && _toBed > BED_SEARCH_SECONDS)
+            // до шалаша не дойти — эту ночь проводим под кроной
+            if (_useHouse && !human.Homeless && _toBed > BED_SEARCH_SECONDS)
+            {
                 _useHouse = false;
+                _bedless = true;
+                _bedSearched = false;
+                _bed = null;
+                _toBed = 0;   // на дорогу к кроне — снова десять минут
+                return false;
+            }
+
+            // до места под кроной тоже не дойти — садимся где стоим: ночь не должна
+            // проходить на ногах
+            if (_bedless && _toBed > BED_SEARCH_SECONDS)
+            {
+                _noPlace = true;
+                _atPlace = true;
+            }
 
             return false;
         }
 
+        // Спать негде (шалаша нет или он недоступен): ночь проходит в отдыхе — сидя, до утра.
+        // Фиксированный слой усталости отдыхом не снимается вообще, поэтому недосып остаётся
+        // до первой ночи в шалаше. Утром задача кончается сама.
+        if (_bedless)
+        {
+            human.Rest(World.DeltaSeconds);
+            return !World.IsNight;
+        }
+
         // засыпание: накопленное за день становится фиксированным, за ночь из него уходит
-        // половина шкалы (см. Needs.Sleep)
+        // 20 п.п. шкалы (см. Needs.Sleep)
         human.BeginSleep();
 
         human.Sleep(World.DeltaSeconds);
@@ -276,7 +358,7 @@ internal class SleepTask(World world, Map map, bool houseUnreachable = false) : 
         if (_slept < Needs.SLEEP_SECONDS)
             return false;
 
-        // проснулся — выходим из дома: дальше день, прогулки и вода
+        // проснулся — выходим из шалаша: дальше день, прогулки и вода
         human.WakeUp();
 
         if (!human.IsOutside)
@@ -424,6 +506,12 @@ internal class HutTask(World world, Map map) : HumanTask(world, map)
     private Point _treePoint = Point.INVALID;
     private Point _wander = Point.INVALID;
 
+    /// <summary>
+    /// Житель ленив (см. <see cref="Perks"/>): за тряску он не берётся. Хранится здесь,
+    /// чтобы подпись задачи могла сказать «бродит без дела» без доступа к жителю.
+    /// </summary>
+    private bool _lazy;
+
     /// <summary>Что делать нечего — когда подождать и поискать снова.</summary>
     private double _retry;
 
@@ -439,7 +527,7 @@ internal class HutTask(World world, Map map) : HumanTask(world, map)
         HutStage.Shaking => "трясёт дерево",
         HutStage.ToBranch => "идёт за веткой",
         HutStage.ToSite => "несёт ветку к шалашу",
-        _ => "ищет ветки для шалаша",
+        _ => _lazy ? "бродит без дела" : "ищет ветки для шалаша",
     };
 
     public override HumanActivity Activity =>
@@ -455,6 +543,13 @@ internal class HutTask(World world, Map map) : HumanTask(world, map)
 
     /// <summary>Дерево, которое житель трясёт прямо сейчас (null — не трясёт): для --shelter.</summary>
     internal ForestObstacle ShakingTree => _stage == HutStage.Shaking ? _tree : null;
+
+    /// <summary>
+    /// Тестовый крючок: не выжидать паузу «дела нет», а искать занятие на следующем тике.
+    /// Нужно --probe: ленивому кладут ветку под ноги и смотрят, возьмётся ли он за неё,
+    /// не дожидаясь, пока пройдёт его минута ожидания.
+    /// </summary>
+    internal void LookNow() => _retry = 0;
 
     /// <summary>Диагностика задачи для --stuck/--probe: что выбрано и сколько ещё ждать.</summary>
     internal string DebugState =>
@@ -485,6 +580,8 @@ internal class HutTask(World world, Map map) : HumanTask(world, map)
     {
         var pos = Map[human.Id].Pos;
         var seconds = World.DeltaSeconds;
+
+        _lazy = human.IsLazy;
 
         // 1. Ветка в руках — несём к своему месту и кладём. Место выбирается до того,
         //    как идти за веткой, но если его почему-то нет — выбираем сейчас.
@@ -581,7 +678,15 @@ internal class HutTask(World world, Map map) : HumanTask(world, map)
         _retry = Math.Max(0, _retry - seconds);
 
         if (_retry > 0)
+        {
+            // До точки прогулки дошёл, а дела всё ещё нет (ленивому искать нечего):
+            // выбираем новую, иначе он простоит на месте до конца паузы, а «бродит»
+            // значит идёт (см. --stuck: стояние — это залипание)
+            if (CMP.Equals(pos, _wander))
+                Wander(human);
+
             return false;
+        }
 
         Choose(human);
 
@@ -656,7 +761,10 @@ internal class HutTask(World world, Map map) : HumanTask(world, map)
         // дерево — у места, но самое созревшее среди ближних к нему (занятые не берём:
         // одно дерево — один трясущий). Где встать у ствола — считаем от себя: точка у
         // ствола, которая лучше для того, кто идёт, а не для площадки.
-        if (World.BestTreeToShake(site, human.Id, _avoid, out var tree))
+        //
+        // Ленивый (см. <see cref="Perks"/>) за дерево не берётся вовсе: час тряски — работа
+        // не для него. Он живёт тем, что уже лежит на земле; если лежать нечему — бродит.
+        if (!human.IsLazy && World.BestTreeToShake(site, human.Id, _avoid, out var tree))
         {
             var stand = World.TreeStandPoint(tree, pos);
 
@@ -677,7 +785,7 @@ internal class HutTask(World world, Map map) : HumanTask(world, map)
             return;
         }
 
-        // ни веток, ни деревьев (мир без ландшафта) — гуляем и пробуем позже
+        // ни веток, ни деревьев (мир без ландшафта или житель ленив) — гуляем и пробуем позже
         Wander(human);
         _retry = RETRY_SECONDS;
     }
@@ -947,6 +1055,18 @@ internal class Human : Movable
     /// </summary>
     public bool NeedsShelter => Homeless;
 
+    /// <summary>
+    /// Перки жителя — то, с чем он родился (см. <see cref="Perks"/>). Пока перк один,
+    /// «ленивый»: такой не трясёт деревья и живёт подобранными ветками.
+    /// </summary>
+    public Perks PerkSet { get; }
+
+    /// <summary>Ленив: за утомительную работу (тряску дерева) не берётся.</summary>
+    public bool IsLazy => PerkSet.Lazy;
+
+    /// <summary>Перки строкой — для панели деталей: «ленивый» или «—».</summary>
+    public string PerkText => PerkSet.Text;
+
     /// <summary>Место под шалаш, которое житель выбрал сам (INVALID — ещё не выбрал).</summary>
     public Rect HutSite { get; private set; } = Rect.INVALID;
 
@@ -1005,6 +1125,9 @@ internal class Human : Movable
     /// <summary>Текущая задача-шалаш (null — не она наверху плана): для --shelter и --stuck.</summary>
     internal HutTask Hut => Plan.Current as HutTask;
 
+    /// <summary>Тестовый крючок: задача-шалаш ищет занятие сразу, не выжидая паузу (см. <see cref="HutTask.LookNow"/>).</summary>
+    internal void HutLookNow() => Hut?.LookNow();
+
     /// <summary>Фиксированная часть усталости: отдыхом не снимается, только сном.</summary>
     public double FatigueFixed => Vitals.FatigueFixed;
 
@@ -1048,6 +1171,7 @@ internal class Human : Movable
     {
         Plan = plan;
         Name = name;
+        PerkSet = Perks.Roll(id);
 
         Speed = RND.Double(settings.CellsPerTick(SPEED_MIN_MPS), settings.CellsPerTick(SPEED_MAX_MPS));
     }
@@ -1191,6 +1315,12 @@ internal class Human : Movable
     /// <summary>Тестовый крючок: поставить жажду и оба слоя усталости (нужно --probe).</summary>
     internal void SetLayers(double thirst, double fixedFatigue, double currentFatigue) =>
         Vitals.SetLayers(thirst, fixedFatigue, currentFatigue);
+
+    /// <summary>Тестовый крючок: выдать перк (--probe проверяет ленивого).</summary>
+    internal void SetPerk(Perk perk) => PerkSet.Add(perk);
+
+    /// <summary>Тестовый крючок: снять перки — иначе лень мешает другим проверкам.</summary>
+    internal void ClearPerks() => PerkSet.Clear();
 
     public bool AssignHouse(House house, bool force = false)
     {

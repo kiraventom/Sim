@@ -1078,45 +1078,94 @@ public static class Program
         Check(drankEnough, $"у воды жажда падает: {human.Thirst:0.00}");
         Check(backToDay, $"после водопоя житель возвращается к прерванному делу (сейчас «{human.CurrentTaskTitle}», {human.HutDebug})");
 
-        // --- сон --------------------------------------------------------------
+        // --- ночь без шалаша: отдых, а не сон -----------------------------------
+        // Спать под деревом больше нельзя (см. SleepTask): без жилья ночь проходит
+        // сидя, и фиксированный слой усталости за неё не снимается вовсе.
+        human.RemoveHouse();   // за время проверок он мог успеть построить шалаш
+        human.ClearPerks();    // лень тут ни при чём: меряем сон
+
         MoveNear(map, terrain, human, world.CrownBedPoint(map[humanId].Pos));
 
+        world.SetTimeSeconds(30 * 60);            // 00:30 — ночь
+        human.SetLayers(0, 0.4, 0.3);              // нагуляно за день: фикс. 40 %, текущая 30 %
+
+        var nightRest = false;
+
+        for (var tick = 0; tick < 30000 && !nightRest; ++tick)
+        {
+            world.Tick(World.SECONDS_PER_TICK);
+            nightRest = human.Activity == HumanActivity.Resting;
+        }
+
+        Check(nightRest, $"ночью без шалаша житель отдыхает (сейчас «{human.CurrentTaskTitle}», {human.HutDebug})");
+        Check(human.Activity != HumanActivity.Sleeping, "ночью без шалаша житель НЕ спит");
+        Check(human.IsOutside, "житель без дома ночует снаружи, а не в помещении");
+
+        var nightSnapshot = new EntitySnapshot();
+        worldHost.UpdateSnapshot(nightSnapshot);
+
+        Check(nightSnapshot.Humans.FirstOrDefault(h => h.ObjectId == humanId).Pose == HumanPose.Sitting,
+            "ночующий под кроной помечен сидящим — лежачего сна без шалаша больше нет");
+
+        var fixedBefore = human.FatigueFixed;
+
+        for (var tick = 0; tick < 600; ++tick)
+            world.Tick(World.SECONDS_PER_TICK);
+
+        Check(Math.Abs(human.FatigueFixed - fixedBefore) < 1e-9,
+            $"ночь без шалаша не снимает фиксированную усталость: {fixedBefore:0.000} → {human.FatigueFixed:0.000}");
+
+        // --- ночь в шалаше: вот теперь сон ------------------------------------
+        // Житель с жильём ложится спать: лежит, жажда во сне не растёт, фиксированный
+        // слой уходит (20 п.п. шкалы за восемь часов).
+        var housed = host.Services.GetRequiredService<HumanFactory>().Build();
+
+        Check(map.TryPlace(housed.Id, housed.RandStartRect(map)), "житель с шалашем поставлен на карту");
+        world.AddObject(housed);
+
+        var homeSite = map.RandomFreeRectForPath(housed.Size);
+
+        housed.SetHutSite(homeSite);
+        map.TryMove(housed.Id, homeSite.Center - map[housed.Id].Pos);
+
+        for (int i = 0; i < Hut.BRANCHES_REQUIRED; ++i)
+            world.SpawnBranchAt(BranchIn(homeSite));
+
+        Check(world.TryBuildShelter(housed), "житель для проверки сна построил шалаш");
+
         world.SetTimeSeconds(30 * 60);   // 00:30 — ночь
-        human.SetNeeds(0, 0.8);
+        housed.SetLayers(0.3, 0.4, 0.3);   // жажда не ноль: иначе «во сне не растёт» ничего не меряет
 
         var asleep = false;
 
         for (var tick = 0; tick < 30000 && !asleep; ++tick)
         {
             world.Tick(World.SECONDS_PER_TICK);
-            asleep = human.Activity == HumanActivity.Sleeping;
+            asleep = housed.Activity == HumanActivity.Sleeping;
         }
 
-        Check(asleep, $"ночью житель лёг спать (сейчас «{human.CurrentTaskTitle}»)");
-        Check(human.IsOutside, "житель без дома: спит под кроной, а не в помещении");
+        Check(asleep, $"в шалаше ночью житель спит (сейчас «{housed.CurrentTaskTitle}»)");
 
-        var sleepSnapshot = new EntitySnapshot();
-        worldHost.UpdateSnapshot(sleepSnapshot);
+        // В шалаше житель внутри постройки, и на карте его нет вовсе: лежачего сна
+        // снаружи больше не бывает (поза «лёжа» осталась для листа спрайтов)
+        Check(!housed.IsOutside, "в шалаше житель спит внутри, а не под открытым небом");
 
-        Check(sleepSnapshot.Humans.FirstOrDefault(h => h.ObjectId == humanId).IsLying,
-            "спящий житель помечен лежащим — спрайт повернётся на бок");
-
-        var thirstBefore = human.Thirst;
-        var fatigueBefore = human.Fatigue;
+        var thirstBefore = housed.Thirst;
+        var fatigueBefore = housed.Fatigue;
 
         for (var tick = 0; tick < 600; ++tick)
             world.Tick(World.SECONDS_PER_TICK);
 
-        Check(Math.Abs(human.Thirst - thirstBefore) < 1e-9,
-            $"во сне жажда не растёт: {thirstBefore:0.000} → {human.Thirst:0.000}");
-        Check(human.Fatigue < fatigueBefore - 1e-5,
-            $"во сне усталость падает: {fatigueBefore:0.0000} → {human.Fatigue:0.0000}");
+        Check(Math.Abs(housed.Thirst - thirstBefore) < 1e-9,
+            $"во сне жажда не растёт: {thirstBefore:0.000} → {housed.Thirst:0.000}");
+        Check(housed.Fatigue < fatigueBefore - 1e-5,
+            $"во сне усталость падает: {fatigueBefore:0.0000} → {housed.Fatigue:0.0000}");
 
         // --- без дома: сон и отдых под кроной --------------------------------
         // Сначала геометрия: CrownBedPoint ведёт под крону, а не в ствол.
         var crown = world.CrownBedPoint(map[humanId].Pos);
 
-        Check(!crown.IsInvalid(), "на карте есть крона, под которой можно спать без дома");
+        Check(!crown.IsInvalid(), "на карте есть крона, под которой ночуют без дома");
         Check(terrain.IsPassable(crown), "под кроной можно стоять (крона проходима)");
         Check(Near(terrain.SpeedFactorAt(crown), 1.0),
             $"под кроной скорость обычная: {terrain.SpeedFactorAt(crown):0.00}");
@@ -1132,8 +1181,17 @@ public static class Program
         Check(map.TryPlace(homeless.Id, homeless.RandStartRect(map)), "житель без дома поставлен на карту");
         world.AddObject(homeless);
 
+        homeless.ClearPerks();             // лень проверяется отдельно (CheckLazyPerk)
+
+        // Веток на земле нет: иначе житель без дома сперва потащил бы ветку к своему месту
+        // (её отдых не бросает), и проверка мерила бы дорогу с ношей, а не место отдыха
+        world.ClearBranches();
+
         world.SetTimeSeconds(13 * 3600);   // день
         homeless.SetNeeds(0, 1);           // очень устал
+
+        // Ставим его под крону: проверка про место отдыха, а не про прогулку через полкарты
+        MoveNear(map, terrain, homeless, world.CrownBedPoint(map[homeless.Id].Pos));
 
         var restedUnderCrown = false;
 
@@ -1149,26 +1207,36 @@ public static class Program
 
         Check(restedUnderCrown, $"без дома житель отдыхает под кроной (сейчас «{homeless.CurrentTaskTitle}», {homeless.HutDebug}, место {(homeless.HutSite.IsInvalid() ? "—" : homeless.HutSite.Center.ToString())}, поз {map[homeless.Id].Pos}, до места {(homeless.HutSite.IsInvalid() ? -1 : world.Settings.MetersOf((map[homeless.Id].Pos - homeless.HutSite.Center).Length)):0.#} м, маршрут {(homeless.Path is null ? "нет" : homeless.Path.IsCovered ? "пройден" : "есть")}, веток {homeless.HutBranches})");
 
-        // --- сон без дома: под кроной -----------------------------------------
+        // --- сон без дома — только отдых --------------------------------------
+        // Ночь у жителя без шалаша уже проверена выше (он ночует сидя); здесь важно,
+        // что место у ствола по-прежнему есть, а вот ложиться туда больше нельзя.
         world.SetTimeSeconds(30 * 60);   // 00:30 — ночь
         homeless.SetNeeds(0, 0.5);
 
         var sleptUnderCrown = false;
 
-        for (var tick = 0; tick < 60000 && !sleptUnderCrown; ++tick)
+        // Полсотни секунд мира: если он где-то и мог лечь, это было бы видно сразу
+        for (var tick = 0; tick < 3000 && !sleptUnderCrown; ++tick)
         {
             world.Tick(World.SECONDS_PER_TICK);
-            sleptUnderCrown = homeless.Activity == HumanActivity.Sleeping
-                && IsUnderCrown(map, map[homeless.Id].Pos);
+            sleptUnderCrown = homeless.Activity == HumanActivity.Sleeping;
         }
 
-        Check(sleptUnderCrown, $"без дома житель спит под кроной (сейчас «{homeless.CurrentTaskTitle}» в {map[homeless.Id].Pos}, {homeless.HutDebug})");
+        Check(!sleptUnderCrown, $"без шалаша житель не спит вовсе (сейчас «{homeless.CurrentTaskTitle}» в {map[homeless.Id].Pos})");
 
         CheckCrownBedNotOccupied(world, map, terrain, homeless);
     }
 
     /// <summary>Сколько раз бросаем место под кроной в проверке геометрии.</summary>
     private const int CROWN_BED_DRAWS = 40;
+
+    /// <summary>
+    /// С каких точек карты спрашиваем место под кроной. С одной точки ближайшая крона
+    /// доминирует (вес 1/(расстояние + радиус)), и все броски могут прийтись на одно
+    /// дерево: полоса у ствола узкая, и в ней набирается десяток разных точек. Это
+    /// нормальное поведение, а не залипание, поэтому места спрашиваем с четырёх концов.
+    /// </summary>
+    private const int CROWN_BED_PLACES = 4;
 
     /// <summary>Дальше этого от основания ствола (в долях ширины кроны) место уже не «у ствола».</summary>
     private const double FAR_FROM_TRUNK = 0.35;
@@ -1182,12 +1250,22 @@ public static class Program
     {
         var points = new List<Point>();
 
-        for (int i = 0; i < CROWN_BED_DRAWS; ++i)
-        {
-            var point = world.CrownBedPoint(from);
+        var places = new List<Point> { from };
 
-            if (!point.IsInvalid())
-                points.Add(point);
+        for (int place = 1; place < CROWN_BED_PLACES; ++place)
+            places.Add(map.RandomFreeRectForPath(world.Settings.CellsSize(Human.SIZE_CELLS)).Pos);
+
+        var draws = CROWN_BED_DRAWS / CROWN_BED_PLACES;
+
+        foreach (var point in places)
+        {
+            for (int i = 0; i < draws; ++i)
+            {
+                var bed = world.CrownBedPoint(point);
+
+                if (!bed.IsInvalid())
+                    points.Add(bed);
+            }
         }
 
         Check(points.Count == CROWN_BED_DRAWS, $"крона для сна находится всегда: {points.Count} из {CROWN_BED_DRAWS}");
@@ -1362,6 +1440,48 @@ public static class Program
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Место под тестовую ветку рядом с жителем: проходимое, не в воде и не на чьём-либо
+    /// складе под шалаш — со склада ветки не берут, и проверка мерила бы не то правило
+    /// (см. <see cref="World.NearestBranch"/>). Шаг колец — метр, чтобы жителю было
+    /// несколько шагов, а не прогулка через полкарты.
+    /// </summary>
+    private static Point BranchSpotNear(World world, Map map, Human human)
+    {
+        var step = ProbeSettings.Cells(WorldSettings.Meters(1));
+        var pos = map[human.Id].Pos;
+        var size = human.Size;
+
+        var sites = world.Objects.Values
+            .OfType<Human>()
+            .Where(other => !other.HutSite.IsInvalid())
+            .Select(other => other.HutSite)
+            .ToList();
+
+        for (var ring = 1; ring <= 12; ++ring)
+        {
+            for (var i = 0; i < 16; ++i)
+            {
+                var angle = 2 * Math.PI * i / 16;
+                var point = new Point(pos.X + Math.Cos(angle) * step * ring, pos.Y + Math.Sin(angle) * step * ring);
+
+                if (!point.IsOnMap() || world.Terrain.IsWet(point))
+                    continue;
+
+                // в камень или ствол ветку не положим: житель туда не дойдёт
+                if (!world.Terrain.IsPassable(new Sim.Geometry.Rect(point, size)))
+                    continue;
+
+                if (sites.Any(site => site.Contains(point)))
+                    continue;
+
+                return point;
+            }
+        }
+
+        return Point.INVALID;
     }
 
     /// <summary>
@@ -1551,6 +1671,18 @@ public static class Program
         Check(trees > 20, $"деревьев много: {trees}");
         Check(trunks >= trees, $"у каждого дерева есть ствол: {trunks} на {trees} кроны");
         Check(rocks > 5, $"камни есть: {rocks}");
+
+        // --- ветки, лежавшие в лесу до появления людей ------------------------
+        // Мир стартует не с пустого леса: под каждым четвёртым деревом уже лежит ветка
+        // (см. World.PutInitialBranches). Это не «падение»: BranchesDropped их не считает.
+        var initialBranches = world.Branches.Count;
+        var underTree = world.Branches.Count(branch => IsUnderCrown(map, branch.Pos));
+
+        Results.Add($"ветки на старте: {initialBranches} при {world.Trees.Count} деревьях, под кроной {underTree}");
+        Check(initialBranches >= world.Trees.Count * World.INITIAL_BRANCH_SHARE * 0.5,
+            $"под деревьями лежат ветки с самого начала: {initialBranches} на {world.Trees.Count} деревьев");
+        Check(underTree >= initialBranches * 0.9,
+            $"начальные ветки лежат под деревьями, а не в чистом поле: {underTree} из {initialBranches}");
 
         // река обязана реально впадать в озеро: пересечение плит, а не «рядом»
         Check(rivers.Any(river => lakes.Any(lake => Overlaps(river.Rect, lake.Rect))),
@@ -1749,11 +1881,16 @@ public static class Program
 
         // --- шалаш из тридцати веток ------------------------------------------
         // Отдельный житель: проверка выдаёт ему шалаш, а общему жителю он помешал бы
-        // в проверках «без дома спит под кроной».
+        // в проверках «без дома ночует под кроной».
         CheckShelter(host, world, map, humanId);
 
         // --- ветки: своя и чужая --------------------------------------------------
         CheckBranchOwnership(world, map, humanId);
+
+        // --- перки: ленивый не трясёт деревья ------------------------------------
+        // Последней: она сносит все лежащие ветки (World.ClearBranches), а другим проверкам
+        // они нужны
+        CheckLazyPerk(host, world, map);
 
         host.StopAsync().GetAwaiter().GetResult();
         host.Dispose();
@@ -2197,6 +2334,125 @@ public static class Program
         Check(branch.Owner == Branch.NO_OWNER && world.NearestBranch(point, null, other.Id, out var shelved)
                 && shelved == branch,
             "после склада ветка снова ничья: её может взять кто угодно");
+    }
+
+    /// <summary>
+    /// Перк «ленивый» (см. <see cref="Perks"/>): такой житель не трясёт деревья и живёт
+    /// только тем, что уже лежит на земле. Проверяем ровно условие из задачи: нет веток —
+    /// он бесцельно бродит; ветка появилась — идёт за ней. Для контраста следом в том же
+    /// мире появляется житель без перка: под тем же условием он идёт к дереву.
+    /// </summary>
+    private static void CheckLazyPerk(Microsoft.Extensions.Hosting.IHost host, World world, Map map)
+    {
+        // Перк выдаётся по id и не бросает RND: тот же id — те же перки, поэтому
+        // мир на том же сиде воспроизводим (порядок случайных чисел не тронут).
+        var lazyIds = Enumerable.Range(1, 1000).Count(id => Perks.Roll(id).Lazy);
+        var repeat = Enumerable.Range(1, 1000).Count(id => Perks.Roll(id).Lazy);
+
+        Results.Add($"перки: ленивых {lazyIds} из 1000 (ждём ~{Perks.LAZY_SHARE * 100:0} %)");
+        Check(Math.Abs(lazyIds / 1000.0 - Perks.LAZY_SHARE) < 0.05,
+            $"ленивых примерно {Perks.LAZY_SHARE * 100:0} %: {lazyIds} из 1000");
+        Check(repeat == lazyIds, $"перк по id выдаётся одинаково: анализ повторим — снова {repeat}");
+
+        var factory = host.Services.GetRequiredService<HumanFactory>();
+        var lazy = factory.Build();
+
+        lazy.SetPerk(Perk.Lazy);
+
+        Check(map.TryPlace(lazy.Id, lazy.RandStartRect(map)), "ленивый житель поставлен на карту");
+        world.AddObject(lazy);
+
+        Check(lazy.IsLazy, "ленивому достался перк");
+
+        // Добычи нет вовсе: с земли брать нечего — ленивому остаётся только бродить
+        world.ClearBranches();
+        world.SetTimeSeconds(13 * 3600);   // день
+        lazy.SetNeeds(0, 0);               // не устал и пить не хочет: только дело
+
+        var previous = map[lazy.Id].Pos;
+        var walked = 0.0;
+        var lazyShook = false;
+
+        // Минута мира: за это время дело выбирается и житель успевает пройти десятки метров
+        for (var tick = 0; tick < 3600; ++tick)
+        {
+            world.Tick(World.SECONDS_PER_TICK);
+
+            var pos = map[lazy.Id].Pos;
+
+            walked += world.Settings.MetersOf((pos - previous).Length);
+            previous = pos;
+
+            lazyShook |= lazy.Hut?.ShakingTree is not null || lazy.Activity == HumanActivity.Working;
+        }
+
+        Results.Add($"ленивый без веток: прошёл {walked:0.#} м, «{lazy.CurrentTaskTitle}»");
+        Check(!lazyShook, "ленивый за минуту ни разу не взялся за дерево");
+        Check(lazy.CurrentTaskTitle is not ("идёт к дереву" or "трясёт дерево"),
+            $"ленивому дерево не предлагают: «{lazy.CurrentTaskTitle}»");
+        Check(walked > 5, $"без добычи ленивый бродит, а не стоит: {walked:0.#} м за минуту");
+
+        // Ветка легла — и ленивый берётся именно за неё: это его обычная добыча.
+        var spot = BranchSpotNear(world, map, lazy);
+
+        Check(!spot.IsInvalid(), "рядом с ленивым нашлось место под ветку");
+
+        if (!spot.IsInvalid())
+        {
+            // Ветка помечена его: соседи по миру тоже без шалашей и охотятся за ветками,
+            // без метки они бы её унесли и проверка мерила бы гонку, а не перк
+            var branch = world.SpawnBranchAt(spot, lazy.Id);
+
+            Check(world.NearestBranch(spot, null, lazy.Id, out var found) && found == branch,
+                "лежащая ветка — добыча ленивого, а не склад");
+
+            // Жителя ставим к самой ветке: проверка про то, за что он берётся, а не про
+            // прогулку с поиском пути (её меряет --stuck)
+            Check(MoveNear(map, world.Terrain, lazy, spot), "ленивый поставлен к самой ветке");
+
+            lazy.ResetPath();
+
+            // Паузу «дела нет» не выжидаем: проверяем реакцию на ветку, а не таймер
+            lazy.HutLookNow();
+
+            var pickedUp = false;
+
+            for (var tick = 0; tick < 3000 && !pickedUp; ++tick)
+            {
+                world.Tick(World.SECONDS_PER_TICK);
+                pickedUp = lazy.Carried is not null || lazy.HutBranches > 0;
+            }
+
+            // Диагностика на случай провала: ветку мог закрыть чей-то склад (со склада не берут)
+            var stillTakeable = world.NearestBranch(spot, null, lazy.Id, out var again) && again == branch;
+
+            Check(pickedUp, $"лежащая ветка — то, за чем ленивый идёт (сейчас «{lazy.CurrentTaskTitle}»,"
+                + $" свободна {branch.IsFree}, берётся сейчас {stillTakeable}, место {spot}, поз {map[lazy.Id].Pos},"
+                + $" склад {(lazy.HutSite.IsInvalid() ? "—" : lazy.HutSite.ToString())};"
+                + $" {lazy.HutDebug})");
+        }
+
+        // Контраст: те же условия, но без перка — и житель идёт трясти дерево.
+        // Ставим его последним: ветку ленивого (она в руках) он уже не отнимет.
+        var worker = factory.Build();
+
+        worker.ClearPerks();
+
+        Check(map.TryPlace(worker.Id, worker.RandStartRect(map)), "житель для контраста поставлен на карту");
+        world.AddObject(worker);
+
+        world.ClearBranches();   // ветка в руках не считается: её нельзя взять
+        worker.SetNeeds(0, 0);
+
+        var workerToTree = false;
+
+        for (var tick = 0; tick < 900 && !workerToTree; ++tick)
+        {
+            world.Tick(World.SECONDS_PER_TICK);
+            workerToTree = worker.CurrentTaskTitle is "идёт к дереву" or "трясёт дерево";
+        }
+
+        Check(workerToTree, $"житель без перка под тем же условием идёт трясти дерево: «{worker.CurrentTaskTitle}»");
     }
 
     /// <summary>
