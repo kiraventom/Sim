@@ -12,6 +12,7 @@ internal readonly struct HumanInfo(
     double thirst,
     double fatigue,
     double fixedFatigue,
+    string shelter,
     PointI from,
     PointI to) : IObjectInfo
 {
@@ -26,6 +27,7 @@ internal readonly struct HumanInfo(
     Дальше: {nextTask}
     Жажда: {thirst * 100:0}%
     Усталость: {fatigue * 100:0}% (фикс. {fixedFatigue * 100:0}%)
+    Жилище: {shelter}
     Откуда: {from}
     Куда: {to}
     """;

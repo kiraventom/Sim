@@ -264,6 +264,7 @@ internal class WorldHost(
             {PlannerInfo}
             Карта: {settings.MapWidth}×{settings.MapHeight} клеток
             Жителей: {world.Objects.Values.OfType<Human>().Count()}
+            Ветки: на земле {world.BranchesOnGround}, упало за всё время {world.BranchesDropped}, шалашей {world.Huts.Count}
             Течение реки: {(settings.RiverCurrent ? "вкл" : "выкл")}
             Препятствий: {_landscapeInfo}
             """;

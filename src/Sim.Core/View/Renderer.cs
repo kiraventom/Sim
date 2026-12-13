@@ -280,6 +280,12 @@ public abstract class Renderer
         Tree,
         Rock,
         House,
+
+        /// <summary>Шалаш: жилище из веток (см. <see cref="SpritePainter.DrawHut"/>).</summary>
+        Hut,
+
+        /// <summary>Ветка на земле или в руках.</summary>
+        Branch,
     }
 
     /// <summary>
@@ -383,12 +389,26 @@ public abstract class Renderer
 
         foreach (var entity in _snapshot.Buildings)
         {
+            var kind = entity.Type == BuildingType.Hut ? PropKind.Hut : PropKind.House;
+            var up = SpritePainter.UpFactor(UpFor(kind));
             var ground = ToScreenRect(entity.Rect);
 
-            if (!IsSpriteVisible(ground, SpritePainter.UpFactor(SpriteKind.House), visible))
+            if (!IsSpriteVisible(ground, up, visible))
                 continue;
 
-            _props.Add(new Prop(entity.Rect.Bottom, entity.ObjectId, PropKind.House, ground));
+            _props.Add(new Prop(entity.Rect.Bottom, entity.ObjectId, kind, ground));
+        }
+
+        // Ветки лежат на земле и едут в руках — их место меняется каждый тик, поэтому
+        // они в общей очереди «стоящего на земле», а не в слое воды/маршрутов.
+        foreach (var entity in _snapshot.Branches)
+        {
+            var ground = ToScreenRect(entity.Rect);
+
+            if (!IsSpriteVisible(ground, SpritePainter.UpFactor(SpriteKind.Branch), visible))
+                continue;
+
+            _props.Add(new Prop(entity.Rect.Bottom, entity.ObjectId, PropKind.Branch, ground));
         }
     }
 
@@ -434,16 +454,34 @@ public abstract class Renderer
                     selected ? Brushes.SelectedBuildingWall : Brushes.BuildingWall,
                     selected ? Brushes.SelectedBuilding : Brushes.Building);
                 break;
+
+            case PropKind.Hut:
+                SpritePainter.DrawHut(
+                    canvas, prop.Ground,
+                    selected ? Brushes.SelectedHut : Brushes.Hut,
+                    Brushes.HutEntrance);
+                break;
+
+            case PropKind.Branch:
+                SpritePainter.DrawBranch(
+                    canvas, prop.Ground,
+                    selected ? Brushes.SelectedBranch : Brushes.Branch,
+                    prop.Id);
+                break;
         }
 
         if (selected)
-            DrawLabelAboveSprite(canvas, prop.Ground, SpritePainter.UpFactor(prop.Kind switch
-            {
-                PropKind.Tree => SpriteKind.Tree,
-                PropKind.Rock => SpriteKind.Rock,
-                _ => SpriteKind.House,
-            }), prop.Id);
+            DrawLabelAboveSprite(canvas, prop.Ground, SpritePainter.UpFactor(UpFor(prop.Kind)), prop.Id);
     }
+
+    /// <summary>Какой силуэт у объекта очереди: по нему берётся высота спрайта для тапа и подписи.</summary>
+    private static SpriteKind UpFor(PropKind kind) => kind switch
+    {
+        PropKind.Tree => SpriteKind.Tree,
+        PropKind.Rock => SpriteKind.Rock,
+        PropKind.Hut => SpriteKind.Hut,
+        _ => SpriteKind.House,
+    };
 
     /// <summary>
     /// Жители — поверх всего: под кроной человека иначе не видно, а именно за ними и следят.

@@ -12,6 +12,13 @@ public enum SpriteKind
     Tree,
     Rock,
     House,
+
+    /// <summary>Шалаш: жилище из веток, ниже и уже дома.</summary>
+    Hut,
+
+    /// <summary>Ветка на земле (и в руках): тонкая палка, почти плоская.</summary>
+    Branch,
+
     Human,
 }
 
@@ -56,6 +63,13 @@ public static class SpritePainter
     private const float TreeHeight = 1.42f;   // верх кроны над подошвой
     private const float RockHeight = 0.75f;
     private const float HouseHeight = 1.30f;
+
+    /// <summary>Шалаш: конус из веток в полтора человеческих роста.</summary>
+    private const float HutHeight = 1.05f;
+
+    /// <summary>Ветка лежит: над землёй её почти нет — только толщина и отросток.</summary>
+    private const float BranchHeight = 0.42f;
+
     private const float HumanHeight = 2.80f;
 
     /// <summary>Полуширина фигуры жителя: на столько тело приподнято над землёй, когда лежит.</summary>
@@ -78,6 +92,8 @@ public static class SpritePainter
         SpriteKind.Tree => TreeHeight,
         SpriteKind.Rock => RockHeight,
         SpriteKind.House => HouseHeight,
+        SpriteKind.Hut => HutHeight,
+        SpriteKind.Branch => BranchHeight,
         SpriteKind.Human => lying ? HumanLyingHeight : HumanHeight,
         _ => 0f,
     };
@@ -100,6 +116,9 @@ public static class SpritePainter
     private static readonly SKPath RockShadow = BuildRockShadow();
     private static readonly SKPath HouseWalls = BuildHouseWalls();
     private static readonly SKPath HouseRoof = BuildHouseRoof();
+    private static readonly SKPath HutWalls = BuildHutWalls();
+    private static readonly SKPath HutEntrance = BuildHutEntrance();
+    private static readonly SKPath BranchStick = BuildBranch();
     private static readonly SKPath Human = BuildHuman();
 
     /// <summary>
@@ -169,6 +188,55 @@ public static class SpritePainter
 
         Draw(canvas, HouseWalls, size, x, y, walls);
         Draw(canvas, HouseRoof, size, x, y, roof);
+    }
+
+    /// <summary>
+    /// Шалаш: конус из веток и тёмный вход внизу. Ветки — тот же материал, из которого
+    /// житель его и собрал, поэтому цвет у шалаша коричневый, а не азур, как у дома.
+    /// </summary>
+    public static void DrawHut(SKCanvas canvas, SKRect ground, SKPaint branches, SKPaint entrance)
+    {
+        var size = ground.Width;
+
+        if (size <= 0)
+            return;
+
+        if (size < MinSizePixels)
+        {
+            DrawDot(canvas, ground, branches, HutHeight * 0.5f);
+            return;
+        }
+
+        var x = ground.MidX;
+        var y = ground.Bottom;
+
+        Draw(canvas, HutWalls, size, x, y, branches);
+        Draw(canvas, HutEntrance, size, x, y, entrance);
+    }
+
+    /// <summary>
+    /// Ветка: тонкая палка с отростком. Угол наклона — по id, чтобы десяток веток
+    /// у шалаша не выглядел одной и той же палкой.
+    /// </summary>
+    public static void DrawBranch(SKCanvas canvas, SKRect ground, SKPaint brush, int id)
+    {
+        var size = ground.Width;
+
+        if (size <= 0)
+            return;
+
+        if (size < MinSizePixels)
+        {
+            DrawDot(canvas, ground, brush, BranchHeight * 0.5f);
+            return;
+        }
+
+        canvas.Save();
+        canvas.Translate(ground.MidX, ground.Bottom);
+        canvas.Scale(size, size);
+        canvas.RotateDegrees(VariantOf(id, 4) * 18f - 27f);
+        canvas.DrawPath(BranchStick, brush);
+        canvas.Restore();
     }
 
     /// <summary>Житель: голова, плечи, руки и ноги одним силуэтом.</summary>
@@ -383,6 +451,60 @@ public static class SpritePainter
         path.LineTo(0.30f, -1.26f);
         path.LineTo(-0.30f, -1.26f);
         path.Close();
+        return path;
+    }
+
+    /// <summary>Шалаш: треугольник от земли до верхушки. Шире, чем высок, — так он и стоит.</summary>
+    private static SKPath BuildHutWalls()
+    {
+        var path = new SKPath();
+
+        path.MoveTo(-0.52f, 0f);
+        path.LineTo(0.52f, 0f);
+        path.LineTo(0f, -HutHeight);
+        path.Close();
+
+        return path;
+    }
+
+    /// <summary>Вход в шалаш: тёмный проём внизу — по нему видно, что внутрь можно войти.</summary>
+    private static SKPath BuildHutEntrance()
+    {
+        var path = new SKPath();
+
+        path.MoveTo(-0.18f, 0f);
+        path.LineTo(0.18f, 0f);
+        path.LineTo(0f, -0.52f);
+        path.Close();
+
+        return path;
+    }
+
+    /// <summary>Ветка: палка с отростком, в единицах «1.0 = ширина ветки на земле».</summary>
+    private static SKPath BuildBranch()
+    {
+        var path = new SKPath();
+
+        path.MoveTo(-0.50f, -0.04f);
+        path.LineTo(-0.12f, -0.16f);
+        path.LineTo(0.14f, -0.06f);
+        path.LineTo(0.50f, -0.10f);
+        path.LineTo(0.50f, -0.20f);
+        path.LineTo(0.14f, -0.16f);
+        path.LineTo(-0.12f, -0.26f);
+        path.LineTo(-0.50f, -0.14f);
+        path.Close();
+
+        // отросток: без него ветка читается как щепка
+        var twig = new SKPath();
+        twig.MoveTo(0.00f, -0.16f);
+        twig.LineTo(0.20f, -0.36f);
+        twig.LineTo(0.26f, -0.32f);
+        twig.LineTo(0.04f, -0.14f);
+        twig.Close();
+
+        path.AddPath(twig);
+
         return path;
     }
 

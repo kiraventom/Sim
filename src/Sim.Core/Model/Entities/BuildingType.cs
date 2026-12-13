@@ -1,4 +1,4 @@
 ﻿namespace Sim.Model.Entities;
 
-public enum BuildingType { House, Workplace }
+public enum BuildingType { House, Workplace, Hut }
 

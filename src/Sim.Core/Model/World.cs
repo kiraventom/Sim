@@ -1,10 +1,13 @@
 ﻿using Microsoft.Extensions.Logging;
 using Sim.Geometry;
+using Sim.Host;
 using Sim.Model.Objects;
+using Sim.Model.Objects.Buildings;
 using Sim.Model.Objects.Obstacles;
 using Sim.Utils;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Sim.Model;
 
@@ -35,12 +38,13 @@ internal class World
 
     private readonly Dictionary<int, SimObject> _objects = [];
 
-    public World(ILogger<World> logger, Map map, TerrainGrid terrain, WorldSettings settings)
+    public World(ILogger<World> logger, Map map, TerrainGrid terrain, WorldSettings settings, IdContainer ids)
     {
         Logger = logger;
         Map = map;
         Terrain = terrain;
         Settings = settings;
+        Ids = ids;
         Map.HasCollision = id => _objects.TryGetValue(id, out var obj) && obj.HasCollision;
         Map.BlocksPath = id => _objects.TryGetValue(id, out var obj) && obj.BlocksPath;
         Map.ResolveObject = id => _objects.GetValueOrDefault(id);
@@ -52,6 +56,11 @@ internal class World
 
     public ILogger<World> Logger { get; }
     public Map Map { get; }
+
+    /// <summary>
+    /// Новые id: ветки и шалаши появляются прямо в мире, генератор ландшафта тут ни при чём.
+    /// </summary>
+    private IdContainer Ids { get; }
 
     /// <summary>Местность: по ней ищутся вода для питья и деревья для сна без дома.</summary>
     public TerrainGrid Terrain { get; }
@@ -89,37 +98,502 @@ internal class World
         DeltaSeconds = seconds;
         TimeSeconds += seconds;
 
-        foreach (var obj in Objects.Values)
+        // Обход именно по подвижным, а не по всем объектам: в этом же тике житель может
+        // поставить шалаш, и обход словаря объектов упал бы от его изменения. На большой
+        // карте препятствий десятки тысяч — перебирать их каждый тик тоже незачем.
+        foreach (var movable in _movables)
         {
-            if (obj is Movable movable)
+            // потребности (жажда, усталость) и переходы планов считаются до шага:
+            // если наступила ночь, житель в этом же тике уже получит задачу «спать»
+            if (movable is Human human)
+                human.UpdateState(seconds);
+
+            var pos = Map[movable.Id].Pos;
+            var moveOffset = movable.GetMoveOffset(pos, seconds);
+
+            // Шаг, который не пускает карта (стена шалаша, дом), поворачиваем вбок: местность
+            // его пропустила, а объект — нет. Без этого житель бьётся в ту же стену каждый
+            // тик: свой шаг он считает «лучшим» и пересчитывает его же.
+            if (movable is Human steered)
+                moveOffset = TurnAside(steered, moveOffset);
+
+            if (Map.TryMove(movable.Id, moveOffset))
             {
-                // потребности (жажда, усталость) и переходы планов считаются до шага:
-                // если наступила ночь, житель в этом же тике уже получит задачу «спать»
-                if (movable is Human human)
-                    human.UpdateState(seconds);
-
-                var pos = Map[movable.Id].Pos;
-                var moveOffset = movable.GetMoveOffset(pos, seconds);
-                if (Map.TryMove(movable.Id, moveOffset))
+                // усталость копится за пройденные метры, а не за время: стоя житель
+                // не устаёт, а шаг в стену усталости не даёт
+                if (movable is Human walked)
                 {
-                    // усталость копится за пройденные метры, а не за время: стоя житель
-                    // не устаёт, а шаг в стену усталости не даёт
-                    if (movable is Human walked)
-                        walked.Walked(Settings.MetersOf(moveOffset.Length));
+                    walked.Walked(Settings.MetersOf(moveOffset.Length));
 
-                    continue;
+                    // ветка в руках едет вместе с ним (в руках — ровно одна)
+                    walked.MoveCarried();
                 }
 
-                // обычное дело: шаг упёрся в стену. Путь пересоберётся от текущей точки.
-                Logger.LogDebug("Move of {Id} was blocked, path will be rebuilt", obj.Id);
-                movable.OnMoveBlocked();
+                continue;
             }
+
+            // обычное дело: шаг упёрся в стену. Путь пересоберётся от текущей точки.
+            Logger.LogDebug("Move of {Id} was blocked, path will be rebuilt", movable.Id);
+            movable.OnMoveBlocked();
         }
+
+        TickBranches(seconds);
 
         AfterTick?.Invoke();
     }
 
-    internal void AddObject(SimObject obj) => _objects.Add(obj.Id, obj);
+    /// <summary>
+    /// Повернуть шаг вбок, если карта его не пускает. Возвращает первое разрешённое
+    /// направление той же длины, а если такого нет — исходный шаг (отказ обработается
+    /// как «упёрся в стену», см. <see cref="Movable.OnMoveBlocked"/>).
+    /// </summary>
+    private Point TurnAside(Human human, Point offset)
+    {
+        if (offset.IsZero() || Map.CanMoveTo(human.Id, offset))
+            return offset;
+
+        var length = offset.Length;
+        var angle = Math.Atan2(offset.Y, offset.X);
+        var turn = 2 * Math.PI / TREE_STAND_DIRECTIONS;
+
+        for (int step = 1; step <= TREE_STAND_DIRECTIONS / 2; ++step)
+        {
+            for (int side = 0; side < 2; ++side)
+            {
+                var sign = side == 0 ? 1 : -1;
+                var candidate = new Point(
+                    Math.Cos(angle + sign * step * turn),
+                    Math.Sin(angle + sign * step * turn)) * length;
+
+                if (Map.CanMoveTo(human.Id, candidate))
+                    return candidate;
+            }
+        }
+
+        return offset;
+    }
+
+    internal void AddObject(SimObject obj)
+    {
+        _objects.Add(obj.Id, obj);
+
+        switch (obj)
+        {
+            case Movable movable:
+                _movables.Add(movable);
+                break;
+
+            case ForestObstacle tree:
+                _trees.Add(tree);
+                break;
+
+            case Hut hut:
+                _huts.Add(hut);
+                break;
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    //  Деревья, ветки и шалаши: занятия жителей
+    // ------------------------------------------------------------------------
+
+    /// <summary>Подвижные объекты: только их и обходит тик (см. <see cref="Tick"/>).</summary>
+    private readonly List<Movable> _movables = [];
+
+    /// <summary>Все деревья мира: у каждого своя ветка, которая созревает.</summary>
+    private readonly List<ForestObstacle> _trees = [];
+
+    /// <summary>Ветки, которые лежат на земле или едут в руках. На карту они не ставятся.</summary>
+    private readonly List<Branch> _branches = [];
+
+    /// <summary>Готовые шалаши: у каждого свой хозяин.</summary>
+    private readonly List<Hut> _huts = [];
+
+    public IReadOnlyList<ForestObstacle> Trees => _trees;
+    public IReadOnlyList<Branch> Branches => _branches;
+    public IReadOnlyList<Hut> Huts => _huts;
+
+    /// <summary>Сколько веток упало за всё время — для панели и замеров.</summary>
+    public int BranchesDropped { get; private set; }
+
+    /// <summary>Сколько веток сейчас лежит на земле (не в руках) — для панели.</summary>
+    public int BranchesOnGround
+    {
+        get
+        {
+            var count = 0;
+
+            foreach (var branch in _branches)
+            {
+                if (branch.IsFree)
+                    ++count;
+            }
+
+            return count;
+        }
+    }
+
+    /// <summary>Сколько раз бросаем точку у основания ствола, прежде чем отдать ближайшую сушу.</summary>
+    private const int BRANCH_ATTEMPTS = 12;
+
+    /// <summary>Сколько колец и направлений перебираем, ища место у ствола.</summary>
+    private const int TREE_STAND_RINGS = 3;
+    private const int TREE_STAND_DIRECTIONS = 16;
+
+    /// <summary>
+    /// Ветки созревают и падают. Идёт каждый тик после жителей: то, что житель натряс
+    /// в этом же тике, здесь же и падает. Деревьев на карте сотни, а работа на каждое —
+    /// сложение и одно сравнение, поэтому отдельного расписания не нужно.
+    /// </summary>
+    private void TickBranches(double seconds)
+    {
+        foreach (var tree in _trees)
+        {
+            tree.GrowBranch(seconds);
+
+            if (tree.TryDropBranch(seconds))
+                DropBranch(tree);
+        }
+    }
+
+    /// <summary>
+    /// Ветка упала: кладём её у основания ствола — там же, где жители спят под кроной
+    /// (спрайт ставит дерево подошвой на нижний край прямоугольника).
+    /// </summary>
+    public Branch DropBranch(ForestObstacle tree)
+    {
+        var point = BranchPoint(tree);
+
+        if (point.IsInvalid())
+            return null;
+
+        var branch = new Branch(Ids.NewTransientId(), Settings);
+
+        branch.Put(point);
+        _branches.Add(branch);
+        ++BranchesDropped;
+
+        return branch;
+    }
+
+    /// <summary>Куда падает ветка: полоса у основания ствола, где можно стоять.</summary>
+    public Point BranchPoint(ForestObstacle tree)
+    {
+        if (tree.Parts.Count == 0)
+            return Point.INVALID;
+
+        var crown = tree.Parts[0];
+        var size = Settings.CellsSize(WorldSettings.Meters(Branch.SIZE_METERS));
+
+        if (crown.Width <= size.Width || crown.Height <= size.Height)
+            return Point.INVALID;
+
+        var foot = new Point(crown.Center.X, crown.Bottom - size.Height / 2);
+
+        for (int attempt = 0; attempt < BRANCH_ATTEMPTS; ++attempt)
+        {
+            var point = new Point(
+                foot.X + (RND.Double() - 0.5) * crown.Width * 0.5,
+                foot.Y - RND.Double() * crown.Height * 0.1);
+
+            if (Terrain.IsPassable(new Rect(point, size)))
+                return point;
+        }
+
+        var dry = Terrain.NearestDryPoint(foot);
+
+        return dry.IsInvalid() ? Point.INVALID : dry;
+    }
+
+    /// <summary>
+    /// Ближайшая свободная ветка: её житель и идёт подбирать.
+    /// </summary>
+    /// <remarks>
+    /// Ветки, лежащие на чьём-то месте под шалаш, не добыча, а склад: их не берут. Без
+    /// этого житель подбирал бы только что принесённую ветку (она ближе всех), носил бы
+    /// её по кругу, а шалаш не рос бы вовсе.
+    /// </remarks>
+    public bool NearestBranch(Point from, IReadOnlyCollection<int> skip, out Branch branch)
+    {
+        branch = null;
+
+        var best = double.MaxValue;
+
+        foreach (var candidate in _branches)
+        {
+            if (!candidate.IsFree || skip is not null && skip.Contains(candidate.Id))
+                continue;
+
+            if (InAnyHutSite(candidate.Pos))
+                continue;
+
+            var distance = (candidate.Pos - from).Length;
+
+            if (distance >= best)
+                continue;
+
+            best = distance;
+            branch = candidate;
+        }
+
+        return branch is not null;
+    }
+
+    /// <summary>Лежит ли точка на чьём-то месте под шалаш: оттуда ветки не берут.</summary>
+    private bool InAnyHutSite(Point point)
+    {
+        foreach (var movable in _movables)
+        {
+            if (movable is Human human && !human.HutSite.IsInvalid() && human.HutSite.Contains(point))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Ветки, лежащие на земле в этом прямоугольнике (склад у шалаша).</summary>
+    public List<Branch> BranchesIn(Rect site)
+    {
+        var found = new List<Branch>();
+
+        if (site.IsInvalid())
+            return found;
+
+        foreach (var branch in _branches)
+        {
+            if (branch.IsFree && site.Contains(branch.Pos))
+                found.Add(branch);
+        }
+
+        return found;
+    }
+
+    /// <summary>Положить ветку в точку (житель принёс её к шалашу и разжал руки).</summary>
+    public void PutBranch(Branch branch, Point point) => branch.Put(point);
+
+    /// <summary>
+    /// Дерево, которое стоит потрясти: среди ближних берётся самое созревшее, а не просто
+    /// ближайшее — иначе житель час тряс бы дерево, у которого ветка только-только упала,
+    /// хотя рядом стоит готовое.
+    /// </summary>
+    public bool BestTreeToShake(Point from, IReadOnlyCollection<int> skip, out ForestObstacle tree, out Point stand)
+    {
+        tree = null;
+        stand = Point.INVALID;
+
+        var nearest = double.MaxValue;
+        var nearestWidth = 0.0;
+
+        foreach (var candidate in _trees)
+        {
+            if (candidate.Parts.Count == 0 || skip is not null && skip.Contains(candidate.Id))
+                continue;
+
+            var distance = DistanceToRect(from, candidate.Parts[0]);
+
+            if (distance >= nearest)
+                continue;
+
+            nearest = distance;
+            nearestWidth = candidate.Parts[0].Width;
+        }
+
+        if (nearest == double.MaxValue)
+            return false;
+
+        // как и с кронами для сна: дальнее дерево берём, только если оно ненамного дальше
+        var reach = nearest * FREE_CROWN_REACH + nearestWidth;
+
+        var bestCharge = -1.0;
+        var bestDistance = double.MaxValue;
+
+        foreach (var candidate in _trees)
+        {
+            if (candidate.Parts.Count == 0 || skip is not null && skip.Contains(candidate.Id))
+                continue;
+
+            var distance = DistanceToRect(from, candidate.Parts[0]);
+
+            if (distance > reach)
+                continue;
+
+            if (candidate.BranchCharge < bestCharge - 1e-9)
+                continue;
+
+            if (Math.Abs(candidate.BranchCharge - bestCharge) <= 1e-9 && distance >= bestDistance)
+                continue;
+
+            bestCharge = candidate.BranchCharge;
+            bestDistance = distance;
+            tree = candidate;
+        }
+
+        if (tree is null)
+            return false;
+
+        stand = TreeStandPoint(tree, from);
+
+        return !stand.IsInvalid();
+    }
+
+    /// <summary>
+    /// Где встать, чтобы трясти дерево: проходимая точка у основания ствола (там, где
+    /// спрайт ставит ствол), ближайшая к жителю. Ствол с зазором непроходим, поэтому
+    /// вплотную к центру кроны не встать.
+    /// </summary>
+    public Point TreeStandPoint(ForestObstacle tree, Point from)
+    {
+        if (tree.Parts.Count == 0)
+            return Point.INVALID;
+
+        var crown = tree.Parts[0];
+        var human = Settings.CellsSize(Human.SIZE_CELLS);
+        var foot = new Point(crown.Center.X, crown.Bottom - human.Height / 2);
+
+        var best = Point.INVALID;
+        var bestDistance = double.MaxValue;
+
+        for (int ring = 1; ring <= TREE_STAND_RINGS; ++ring)
+        {
+            var radius = crown.Width * 0.25 * ring / TREE_STAND_RINGS;
+
+            for (int i = 0; i < TREE_STAND_DIRECTIONS; ++i)
+            {
+                var angle = 2 * Math.PI * i / TREE_STAND_DIRECTIONS;
+                var point = foot + new Point(Math.Cos(angle) * radius, Math.Sin(angle) * radius);
+
+                if (!Terrain.IsPassable(new Rect(point, human)))
+                    continue;
+
+                var distance = (point - from).Length;
+
+                if (distance >= bestDistance)
+                    continue;
+
+                bestDistance = distance;
+                best = point;
+            }
+        }
+
+        return best;
+    }
+
+    /// <summary>
+    /// Построить шалаш, если на выбранном жителем месте уже лежит
+    /// <see cref="Hut.BRANCHES_REQUIRED"/> веток. Ветки уходят на постройку (это уже стены,
+    /// а не материал), а житель получает своё первое жилище.
+    /// </summary>
+    public bool TryBuildShelter(Human human)
+    {
+        if (human.HutSite.IsInvalid() || !human.Homeless)
+            return false;
+
+        var pile = BranchesIn(human.HutSite);
+
+        if (pile.Count < Hut.BRANCHES_REQUIRED)
+            return false;
+
+        var hut = new Hut(Ids.NewId(), Settings);
+
+        if (!Map.TryPlace(hut.Id, human.HutSite))
+        {
+            Logger.LogDebug("Не удалось поставить шалаш на {Site}: место занято", human.HutSite);
+            return false;
+        }
+
+        for (int i = 0; i < Hut.BRANCHES_REQUIRED; ++i)
+        {
+            _branches.Remove(pile[i]);
+            Ids.DropId(pile[i].Id);
+        }
+
+        AddObject(hut);
+
+        // Шалаш встаёт там, где житель складывал ветки, — то есть стены оказываются вокруг
+        // того, кто в этот момент стоял на площадке. Здание непроходимо, и из него нет ни
+        // одного разрешённого шага (шаг размером с человека остаётся внутри габарита),
+        // поэтому всех, кого накрыло, выводим наружу: иначе они останутся замурованными.
+        MoveOutOf(human.HutSite);
+
+        // Сетка местности посчитана при старте мира, а шалаш появился только что: помечаем
+        // его стены непроходимыми, иначе маршруты ведут внутрь них (см. TerrainGrid.MarkBlocked).
+        Terrain.MarkBlocked(human.HutSite);
+
+        human.AssignHouse(hut);
+        human.SetBranchesAtSite(0);
+
+        Logger.LogInformation("Житель {Name} построил шалаш", human.Name);
+
+        return true;
+    }
+
+    /// <summary>
+    /// Вывести всех жителей из-под габарита постройки: каждый ставится в кольце вокруг
+    /// прямоугольника, начиная от его края, в первое место, куда <see cref="Map.TryMove"/>
+    /// разрешает шаг.
+    /// </summary>
+    private void MoveOutOf(Rect rect)
+    {
+        if (rect.IsInvalid())
+            return;
+
+        foreach (var movable in _movables)
+        {
+            if (movable is Human human && rect.Contains(Map[human.Id].Pos))
+                MoveOutOf(human, rect);
+        }
+    }
+
+    /// <summary>Вывести одного жителя из-под габарита (см. <see cref="MoveOutOf(Rect)"/>).</summary>
+    private void MoveOutOf(Human human, Rect rect)
+    {
+        var pos = Map[human.Id].Pos;
+
+        if (!rect.Contains(pos))
+            return;
+
+        var size = Settings.CellsSize(Human.SIZE_CELLS);
+        var step = Math.Max(size.Width, rect.Width * 0.02);
+
+        for (int ring = 1; ring <= 40; ++ring)
+        {
+            var radius = rect.Width / 2 + step * ring;
+
+            for (int i = 0; i < TREE_STAND_DIRECTIONS; ++i)
+            {
+                var angle = 2 * Math.PI * i / TREE_STAND_DIRECTIONS;
+                var point = new Point(
+                    rect.Center.X + Math.Cos(angle) * radius,
+                    rect.Center.Y + Math.Sin(angle) * radius);
+
+                if (!point.IsOnMap() || !Terrain.IsPassable(new Rect(point, size)))
+                    continue;
+
+                if (!Map.TryMove(human.Id, point - pos))
+                    continue;
+
+                human.ResetPath();
+                return;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Тестовый крючок: положить ветку в точку — так --probe собирает шалаш руками,
+    /// не дожидаясь, пока житель натрясёт тридцать веток.
+    /// </summary>
+    internal Branch SpawnBranchAt(Point point)
+    {
+        var branch = new Branch(Ids.NewTransientId(), Settings);
+
+        branch.Put(point);
+        _branches.Add(branch);
+
+        return branch;
+    }
+
+    /// <summary>Тестовый крючок: поставить созревание ветки у дерева (--probe, --shelter).</summary>
+    internal void SetBranchCharge(ForestObstacle tree, double charge) => tree.SetBranchCharge(charge);
 
     /// <summary>
     /// Ближайшая вода, где можно встать: мелководье озера или река. Именно туда идёт

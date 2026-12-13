@@ -1,3 +1,5 @@
+using Sim.Geometry;
+
 namespace Sim.Model.Objects.Buildings;
 
 internal class House : Building
@@ -13,6 +15,14 @@ internal class House : Building
     public Human Owner { get; private set; }
 
     public House(int id, WorldSettings settings) : base(id, settings.CellsSize(SIZE_CELLS))
+    {
+    }
+
+    /// <summary>
+    /// Дом своего размера: так ставится шалаш (<see cref="Hut"/>) — он тоже жилище,
+    /// но из тридцати веток, и 10 × 10 м ему много.
+    /// </summary>
+    protected House(int id, Size size) : base(id, size)
     {
     }
 

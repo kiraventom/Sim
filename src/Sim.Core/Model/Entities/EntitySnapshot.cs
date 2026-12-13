@@ -8,11 +8,15 @@ public class EntitySnapshot
     private readonly List<PathPartEntity> _pathParts = new();
     private readonly List<HumanEntity> _humans = new();
     private readonly List<BuildingEntity> _buildings = new();
+    private readonly List<BranchEntity> _branches = new();
 
     public IReadOnlyList<ObstacleEntity> Obstacles => _obstacles;
     public IReadOnlyList<PathPartEntity> PathParts => _pathParts;
     public IReadOnlyList<HumanEntity> Humans => _humans;
     public IReadOnlyList<BuildingEntity> Buildings => _buildings;
+
+    /// <summary>Ветки: лежат на земле или едут в руках. Их место меняется каждый тик.</summary>
+    public IReadOnlyList<BranchEntity> Branches => _branches;
 
     /// <summary>
     /// Освещённость мира: 0 — ночь, 1 — ровный день (см. <see cref="Sim.Model.DayNight"/>).
@@ -35,6 +39,8 @@ public class EntitySnapshot
     internal void Add(PathPartEntity line) => _pathParts.Add(line);
     internal void Add(HumanEntity human) => _humans.Add(human);
     internal void Add(BuildingEntity building) => _buildings.Add(building);
+    internal void Add(BranchEntity branch) => _branches.Add(branch);
+    internal void AddRange(IEnumerable<BranchEntity> branches) => _branches.AddRange(branches);
 
     internal void Clear()
     {
@@ -42,6 +48,7 @@ public class EntitySnapshot
         _pathParts.Clear();
         _humans.Clear();
         _buildings.Clear();
+        _branches.Clear();
     }
 
     internal void CloneFrom(EntitySnapshot source)
@@ -52,6 +59,7 @@ public class EntitySnapshot
         _pathParts.AddRange(source.PathParts);
         _humans.AddRange(source.Humans);
         _buildings.AddRange(source.Buildings);
+        _branches.AddRange(source.Branches);
 
         Daylight = source.Daylight;
         WorldHours = source.WorldHours;

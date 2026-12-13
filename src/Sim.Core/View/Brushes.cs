@@ -54,6 +54,18 @@ public static class Brushes
 
     /// <summary>Стена дома (низ спрайта): та же азур, но темнее крыши.</summary>
     public static SKPaint BuildingWall { get; } = new SKPaint { Color = new SKColor(0x6B, 0xB6, 0xD2) };
+
+    /// <summary>
+    /// Шалаш — из веток: тот же коричневый, что у ствола, но светлее, чтобы конус
+    /// не сливался с деревьями. Дом и шалаш должны различаться с первого взгляда.
+    /// </summary>
+    public static SKPaint Hut { get; } = new SKPaint { Color = new SKColor(0x8A, 0x63, 0x33) };
+
+    /// <summary>Вход в шалаш: тёмный проём.</summary>
+    public static SKPaint HutEntrance { get; } = new SKPaint { Color = new SKColor(0x2A, 0x1C, 0x10) };
+
+    /// <summary>Ветка на земле: светлее ствола — их иначе не отличить от подошвы дерева.</summary>
+    public static SKPaint Branch { get; } = new SKPaint { Color = new SKColor(0x9C, 0x74, 0x45) };
     public static SKPaint Background { get; } = new SKPaint { Color = new SKColor(0x22, 0x22, 0x22) };
     public static SKPaint Visor { get; } = new SKPaint { Color = new SKColor(0xEE, 0x33, 0x33), IsStroke = true, PathEffect = SKPathEffect.CreateDash([ 5, 5 ], 0) };
 
@@ -68,6 +80,8 @@ public static class Brushes
     public static SKPaint SelectedForest { get; } = ApplySelection(Forest);
     public static SKPaint SelectedForestEdge { get; } = ApplySelection(ForestEdge);
     public static SKPaint SelectedTrunk { get; } = ApplySelection(Trunk);
+    public static SKPaint SelectedHut { get; } = ApplySelection(Hut);
+    public static SKPaint SelectedBranch { get; } = ApplySelection(Branch);
     public static SKPaint SelectedWater { get; } = ApplySelection(Water);
 
     /// <summary>

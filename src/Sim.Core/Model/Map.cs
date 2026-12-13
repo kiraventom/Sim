@@ -259,6 +259,25 @@ internal class Map
         return true;
     }
 
+    /// <summary>
+    /// Пустит ли карта шаг на это смещение: новый прямоугольник объекта не залезает
+    /// в непроходимые постройки и препятствия.
+    ///
+    /// Нужно там, где шаг считает местность (<see cref="TerrainGrid"/>) — она про постройки,
+    /// появившиеся по ходу мира, знает только приблизительно, по клеткам.
+    /// </summary>
+    internal bool CanMoveTo(int id, Point offset)
+    {
+        if (offset.IsZero() || !_rects.TryGetValue(id, out var oldRect))
+            return false;
+
+        var newRect = oldRect.Offset(offset);
+
+        Rect.ClampToMap(ref newRect);
+
+        return CanMove(GetAreaGrid(newRect), newRect, id);
+    }
+
     /// <summary>Пересечение с габаритом объекта или с одной из его плит — если плиты нет.</summary>
     private bool OverlapsBounds(int id, Rect rect)
     {

@@ -59,6 +59,21 @@ internal sealed class Needs
     public const double REST_FULL_SECONDS = 30 * 60;
 
     /// <summary>
+    /// Меньше этого в текущем слое — отдыхать нечего: снимать нечего, а дорога до дерева
+    /// и обратно всё равно займёт время. Иначе житель с высоким фиксированным слоем
+    /// (после дня тряски) прерывался бы на отдых каждые несколько секунд: отдых кончается
+    /// сразу, а шанс прерваться снова считается по СУММЕ слоёв.
+    /// </summary>
+    public const double REST_MIN_CURRENT = 0.05;
+
+    /// <summary>
+    /// Сколько секунд физической работы (тряска дерева) выматывают жителя полностью:
+    /// час тряски — и он выдохся. Копится в ТЕКУЩИЙ слой, поэтому снимается отдыхом,
+    /// как и усталость от ходьбы.
+    /// </summary>
+    public const double WORK_FULL_SECONDS = 3600;
+
+    /// <summary>
     /// Ночной сон: столько секунд. За это время из фиксированного слоя уходит
     /// <see cref="SLEEP_FATIGUE_DROP"/> шкалы — меньше проспал, меньше снял,
     /// дольше 8 часов не снимает больше.
@@ -114,6 +129,18 @@ internal sealed class Needs
 
     /// <summary>Сколько ещё влезет в текущий слой: фиксированный его подпирает снизу.</summary>
     private double FatigueLimit => Math.Max(0, 1 - FatigueFixed);
+
+    /// <summary>
+    /// Поработать <paramref name="seconds"/> секунд: тряска дерева и постройка шалаша
+    /// выматывают за часы, а не за метры (см. <see cref="WORK_FULL_SECONDS"/>).
+    /// </summary>
+    public void Work(double seconds)
+    {
+        if (seconds <= 0)
+            return;
+
+        FatigueCurrent = Math.Min(FatigueLimit, FatigueCurrent + seconds / WORK_FULL_SECONDS);
+    }
 
     /// <summary>
     /// Отдых: текущий слой уходит весь за <see cref="REST_FULL_SECONDS"/>. Фиксированный

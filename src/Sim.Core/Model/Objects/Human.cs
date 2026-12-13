@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Sim.Geometry;
 using Sim.Model.Objects.Buildings;
+using Sim.Model.Objects.Obstacles;
 using Sim.Utils;
 
 namespace Sim.Model.Objects;
@@ -14,6 +15,10 @@ namespace Sim.Model.Objects;
 internal enum HumanActivity
 {
     Walking,
+
+    /// <summary>Трясёт дерево или строит: расход сил — за время, а не за метры.</summary>
+    Working,
+
     Resting,
     Drinking,
     Sleeping,
@@ -339,7 +344,11 @@ internal class DrinkTask(World world, Map map) : HumanTask(world, map)
         // поэтому водопой не начинался вовсе, а задача висела вечно
         _atWater = World.Terrain.IsWet(pos);
 
-        return water;
+        // Уже в воде — цель «здесь»: иначе житель шёл бы к точке на другом краю лужи,
+        // упирался в камень или в берег и топтался перед водой, а пить так и не начинал.
+        // Действие (глотки) считается в IsDone, а он зовётся только когда цель совпадает
+        // с текущей точкой.
+        return _atWater ? pos : water;
     }
 
     public override bool IsDone(Human human)
@@ -357,6 +366,270 @@ internal class DrinkTask(World world, Map map) : HumanTask(world, map)
 
         return _waited > Needs.DRINK_SECONDS;
     }
+}
+
+/// <summary>
+/// Шалаш — первое жилище жителя. Пока его нет, это и есть всё его занятие: добыть ветку
+/// (подобрать упавшую или вытрясти из дерева), донести её — по одной, в руках — до своего
+/// места и сложить. Набралось <see cref="Hut.BRANCHES_REQUIRED"/> веток — шалаш встал,
+/// и житель возвращается к праздной жизни.
+/// </summary>
+/// <remarks>
+/// Задача одна на всё дело, а не очередь «дойти → взять → донести»: цель живёт внутри неё
+/// (<see cref="GetTargetPoint"/>), а сами действия случаются в <see cref="IsDone"/> —
+/// он зовётся каждый тик, пока задача наверху плана, и по нему же считается тряска.
+///
+/// Место житель выбирает сам: первый раз, когда есть что нести, он берёт случайную
+/// свободную площадку размером с шалаш и складывает ветки на ней
+/// (см. <see cref="World.TryBuildShelter"/>). Ветка в руках ровно одна: «инвентарей»
+/// в мире нет, и каждая ветка — отдельный предмет (см. <see cref="Branch"/>).
+/// </remarks>
+internal class HutTask(World world, Map map) : HumanTask(world, map)
+{
+    /// <summary>Ближе этого к стволу — уже трясём дерево.</summary>
+    private const double SHAKE_METERS = 3;
+
+    /// <summary>Ближе этого к ветке — её можно поднять.</summary>
+    private const double PICK_METERS = 1.5;
+
+    /// <summary>Ближе этого к своему месту — ветку можно положить.</summary>
+    private const double DROP_METERS = 2;
+
+    /// <summary>Через сколько секунд снова искать ветки, если сейчас их нет вовсе.</summary>
+    private const double RETRY_SECONDS = 60;
+
+    private enum HutStage
+    {
+        Looking,
+        ToTree,
+        Shaking,
+        ToBranch,
+        ToSite,
+    }
+
+    private HutStage _stage;
+
+    /// <summary>Ветка на земле, за которой идём.</summary>
+    private Branch _branch;
+
+    /// <summary>Дерево, которое идём трясти (или уже трясём).</summary>
+    private ForestObstacle _tree;
+
+    private Point _treePoint = Point.INVALID;
+    private Point _wander = Point.INVALID;
+
+    /// <summary>Что делать нечего — когда подождать и поискать снова.</summary>
+    private double _retry;
+
+    /// <summary>
+    /// Куда не ходить: за веткой или к дереву, до которых маршрут не построился.
+    /// Без этого житель выбирал бы ту же недостижимую ветку каждый тик и стоял.
+    /// </summary>
+    private readonly List<int> _avoid = [];
+
+    public override string Title => _stage switch
+    {
+        HutStage.ToTree => "идёт к дереву",
+        HutStage.Shaking => "трясёт дерево",
+        HutStage.ToBranch => "идёт за веткой",
+        HutStage.ToSite => "несёт ветку к шалашу",
+        _ => "ищет ветки для шалаша",
+    };
+
+    public override HumanActivity Activity =>
+        _stage == HutStage.Shaking ? HumanActivity.Working : HumanActivity.Walking;
+
+    public override Point GetTargetPoint(Human human)
+    {
+        var pos = Map[human.Id].Pos;
+
+        if (human.Carried is not null)
+            return human.HutSite.IsInvalid() ? pos : human.HutSite.Center;
+
+        if (_branch is not null)
+            return _branch.Pos;
+
+        if (_tree is not null)
+            return _treePoint.IsInvalid() ? pos : _treePoint;
+
+        return _wander.IsInvalid() ? pos : _wander;
+    }
+
+    public override bool IsDone(Human human)
+    {
+        var pos = Map[human.Id].Pos;
+        var seconds = World.DeltaSeconds;
+
+        // 1. Ветка в руках — несём к своему месту и кладём. Место выбирается до того,
+        //    как идти за веткой, но если его почему-то нет — выбираем сейчас.
+        if (human.Carried is Branch carried)
+        {
+            EnsureSite(human);
+
+            _stage = HutStage.ToSite;
+            _tree = null;
+            _treePoint = Point.INVALID;
+
+            var site = human.HutSite;
+
+            if (site.IsInvalid() || !Near(pos, site.Center, DROP_METERS))
+                return false;
+
+            World.PutBranch(carried, DropPoint(site));
+            human.DropCarried();
+            human.SetBranchesAtSite(World.BranchesIn(site).Count);
+
+            _retry = 0;
+
+            // 30 веток на месте — шалаш встал, дело сделано: дальше прогулки и дом
+            return World.TryBuildShelter(human);
+        }
+
+        // 2. Ветка на земле: подойти и поднять. Её мог подобрать другой житель —
+        //    тогда ветки больше нет и надо выбирать заново.
+        if (_branch is Branch target)
+        {
+            _stage = HutStage.ToBranch;
+
+            if (!target.IsFree)
+            {
+                _branch = null;
+                return false;
+            }
+
+            if (!Near(pos, target.Pos, PICK_METERS))
+                return false;
+
+            human.PickUp(target);
+            _branch = null;
+            _avoid.Clear();
+
+            return false;
+        }
+
+        // 3. Дерево: трясти, пока ветка не упадёт. Тряска ускоряет созревание в 336 раз
+        //    (час вместо двух недель) и выматывает: час — и житель выдохся.
+        if (_tree is ForestObstacle tree)
+        {
+            if (!Near(pos, _treePoint, SHAKE_METERS))
+            {
+                _stage = HutStage.ToTree;
+                return false;
+            }
+
+            _stage = HutStage.Shaking;
+            tree.GrowBranch(seconds, shaken: true);
+            human.Work(seconds);
+
+            if (!tree.TryDropBranch(seconds))
+                return false;
+
+            _branch = World.DropBranch(tree);
+            _tree = null;
+            _treePoint = Point.INVALID;
+
+            if (_branch is null)
+                _retry = RETRY_SECONDS;
+
+            return false;
+        }
+
+        // 4. Дела нет — выбрать занятие (и подождать, если выбирать не из чего).
+        _stage = HutStage.Looking;
+        _retry = Math.Max(0, _retry - seconds);
+
+        if (_retry > 0)
+            return false;
+
+        Choose(human, pos);
+
+        return false;
+    }
+
+    /// <summary>Задача не смогла построить маршрут: меняем цель, но дело не бросаем.</summary>
+    public void Abandon()
+    {
+        if (_branch is Branch branch)
+            _avoid.Add(branch.Id);
+        else if (_tree is ForestObstacle tree)
+            _avoid.Add(tree.Id);
+
+        _branch = null;
+        _tree = null;
+        _treePoint = Point.INVALID;
+        _wander = Point.INVALID;
+        _retry = 5;
+    }
+
+    /// <summary>Чем заняться: ближняя ветка на земле, иначе дерево, иначе прогулка.</summary>
+    private void Choose(Human human, Point pos)
+    {
+        EnsureSite(human);
+
+        if (human.HutSite.IsInvalid())
+        {
+            Wander(human);
+            _retry = RETRY_SECONDS;
+            return;
+        }
+
+        if (World.NearestBranch(pos, _avoid, out var branch))
+        {
+            _branch = branch;
+            _stage = HutStage.ToBranch;
+            return;
+        }
+
+        if (World.BestTreeToShake(pos, _avoid, out var tree, out var stand))
+        {
+            _tree = tree;
+            _treePoint = stand;
+            _stage = HutStage.ToTree;
+            return;
+        }
+
+        // ни веток, ни деревьев (мир без ландшафта) — гуляем и пробуем позже
+        Wander(human);
+        _retry = RETRY_SECONDS;
+    }
+
+    /// <summary>Место шалаша житель выбирает один раз и запоминает сам (см. <see cref="Human.HutSite"/>).</summary>
+    private void EnsureSite(Human human)
+    {
+        if (!human.HutSite.IsInvalid())
+            return;
+
+        var rect = Map.RandomFreeRectForPath(World.Settings.CellsSize(Hut.SIZE_CELLS));
+
+        // шалаш ставим только на сухом: у берега озера и в реке ходить можно (мелко,
+        // со штрафом), но жить в воде никто не станет
+        if (!rect.IsInvalid() && Dry(rect))
+            human.SetHutSite(rect);
+    }
+
+    private void Wander(Human human) => _wander = Map.RandomFreeRectForPath(human.Size).Pos;
+
+    /// <summary>Сухая ли площадка: центр и углы не в воде.</summary>
+    private bool Dry(Rect rect) =>
+        !World.Terrain.IsWet(rect.Center)
+        && !World.Terrain.IsWet(rect.TopLeft)
+        && !World.Terrain.IsWet(rect.TopRight)
+        && !World.Terrain.IsWet(rect.BottomLeft)
+        && !World.Terrain.IsWet(rect.BottomRight);
+
+    /// <summary>Куда положить ветку: рядом с центром своего места, внутри его площадки.</summary>
+    private static Point DropPoint(Rect site)
+    {
+        var half = site.Width * 0.4;
+
+        return new Point(
+            site.Center.X + (RND.Double() - 0.5) * 2 * half,
+            site.Center.Y + (RND.Double() - 0.5) * 2 * half);
+    }
+
+    /// <summary>Расстояние в метрах: все пороги здесь человеческие, а не в клетках.</summary>
+    private bool Near(Point from, Point to, double meters) =>
+        !from.IsInvalid() && !to.IsInvalid() && World.Settings.MetersOf((from - to).Length) <= meters;
 }
 
 internal class PlanFactory(Map map, World world)
@@ -474,6 +747,22 @@ internal class Plan
         Refill(human);
     }
 
+    /// <summary>
+    /// Маршрут не построился. Шалаш — не то дело, которое бросают: житель меняет цель
+    /// (ветку или дерево) и пробует снова. Иначе каждый тик выбиралась бы та же
+    /// недостижимая ветка, и он стоял бы на месте до конца дня.
+    /// </summary>
+    public void OnPathFailed(Human human)
+    {
+        if (Current is HutTask hut)
+        {
+            hut.Abandon();
+            return;
+        }
+
+        DropTask(human);
+    }
+
     public HumanTask GetTask(Human human)
     {
         while (true)
@@ -531,7 +820,9 @@ internal class Plan
         // новый день — новая попытка дойти до своего дома
         _houseUnreachable = false;
 
-        _day.Enqueue(new WanderTask(World, Map));
+        // своего угла нет — всё свободное время уходит на шалаш (см. HutTask),
+        // есть жильё — праздная жизнь: прогулки, вода, отдых
+        _day.Enqueue(human.NeedsShelter ? new HutTask(World, Map) : new WanderTask(World, Map));
     }
 }
 
@@ -542,6 +833,24 @@ internal class Human : Movable
 
     public House House { get; private set; }
     public bool Homeless => House is null;
+
+    /// <summary>
+    /// Своего угла ещё нет: пока шалаш не построен, свободное время уходит на ветки
+    /// (см. <see cref="HutTask"/>), а не на прогулки.
+    /// </summary>
+    public bool NeedsShelter => Homeless;
+
+    /// <summary>Место под шалаш, которое житель выбрал сам (INVALID — ещё не выбрал).</summary>
+    public Rect HutSite { get; private set; } = Rect.INVALID;
+
+    /// <summary>Сколько веток уже лежит на его месте — для панели деталей.</summary>
+    public int HutBranches { get; private set; }
+
+    /// <summary>
+    /// Ветка в руках: ровно одна. Никаких «инвентарей» в мире нет — каждая ветка
+    /// остаётся отдельным предметом, который житель несёт (см. <see cref="Branch"/>).
+    /// </summary>
+    public Branch Carried { get; private set; }
 
     public Workplace Job { get; private set; }
     public bool Jobless => Job is null;
@@ -665,8 +974,10 @@ internal class Human : Movable
             return;
         }
 
-        // усталость: днём можно прерваться на отдых; ночью отдых — это и так сон
-        if (!World.IsNight && activity == HumanActivity.Walking && !Plan.IsDrinking
+        // усталость: днём можно прерваться на отдых; ночью отдых — это и так сон.
+        // Тряска дерева усталость тоже копит, поэтому «работа» здесь наравне с ходьбой.
+        if (!World.IsNight && activity is HumanActivity.Walking or HumanActivity.Working && !Plan.IsDrinking
+            && Vitals.FatigueCurrent > Needs.REST_MIN_CURRENT
             && Needs.Roll(Vitals.Fatigue, seconds))
         {
             Plan.Rest();
@@ -694,6 +1005,36 @@ internal class Human : Movable
 
     /// <summary>Проснуться (зовёт <see cref="SleepTask"/>).</summary>
     internal void WakeUp() => Vitals.WakeUp();
+
+    /// <summary>Взять ветку в руки (зовёт <see cref="HutTask"/>). Второй в руки не берём.</summary>
+    internal bool PickUp(Branch branch)
+    {
+        if (Carried is not null)
+            return false;
+
+        branch.Take();
+        Carried = branch;
+
+        return true;
+    }
+
+    /// <summary>Разжать руки: ветку уже положили на землю (<see cref="World.PutBranch"/>).</summary>
+    internal void DropCarried() => Carried = null;
+
+    /// <summary>
+    /// Несомая ветка едет вместе с жителем: зовёт <see cref="World.Tick"/> после шага.
+    /// Так она и видна на карте — в руках, а не в «инвентаре».
+    /// </summary>
+    internal void MoveCarried() => Carried?.MoveTo(Plan.Map[Id].Pos);
+
+    /// <summary>Запомнить выбранное место под шалаш (зовёт <see cref="HutTask"/>).</summary>
+    internal void SetHutSite(Rect site) => HutSite = site;
+
+    /// <summary>Сколько веток лежит на месте — для панели (зовёт <see cref="HutTask"/>).</summary>
+    internal void SetBranchesAtSite(int count) => HutBranches = count;
+
+    /// <summary>Поработать: тряска дерева выматывает за время, а не за метры (зовёт <see cref="HutTask"/>).</summary>
+    internal void Work(double seconds) => Vitals.Work(seconds);
 
     /// <summary>Тестовый крючок: сразу поставить жажду и текущую усталость (нужно --probe).</summary>
     internal void SetNeeds(double thirst, double fatigue) => Vitals.Set(thirst, fatigue);
@@ -763,5 +1104,5 @@ internal class Human : Movable
         return task?.GetTargetPoint(this) ?? Point.INVALID;
     }
 
-    protected override void OnPathBuildFailed() => Plan.DropTask(this);
+    protected override void OnPathBuildFailed() => Plan.OnPathFailed(this);
 }

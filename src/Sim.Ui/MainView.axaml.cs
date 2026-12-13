@@ -586,7 +586,10 @@ public partial class MainView : UserControl
                 scaleX, scaleY, zoom, pan, out id))
             return true;
 
-        if (NearestUnderTap(tap, tolerance, WithUp(_snapshot.Buildings.Select(b => (b.ObjectId, b.Rect)), SpritePainter.UpFactor(SpriteKind.House)), scaleX, scaleY, zoom, pan, out id))
+        if (NearestUnderTap(tap, tolerance,
+                _snapshot.Buildings.Select(b => (b.ObjectId, b.Rect, SpritePainter.UpFactor(
+                    b.Type == BuildingType.Hut ? SpriteKind.Hut : SpriteKind.House))),
+                scaleX, scaleY, zoom, pan, out id))
             return true;
 
         return NearestUnderTap(tap, tolerance,

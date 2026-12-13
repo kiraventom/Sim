@@ -26,6 +26,26 @@ internal class IdContainer
         return id;
     }
 
+    /// <summary>
+    /// id для объекта, который не выбирают пальцем и клавишей: так живут ветки на земле.
+    /// В список выбора он не попадает — иначе «следующий объект» листал бы ветки, — но
+    /// занятым считается, и повторно он не выдаётся.
+    /// </summary>
+    public int NewTransientId()
+    {
+        int id;
+
+        do
+        {
+            id = RND.Int(1, int.MaxValue);
+        }
+        while (_idsSet.Contains(id));
+
+        _idsSet.Add(id);
+
+        return id;
+    }
+
     public void DropId(int id)
     {
         _ids.Remove(id);

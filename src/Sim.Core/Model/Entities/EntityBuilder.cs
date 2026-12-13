@@ -54,6 +54,12 @@ internal class EntityBuilder
     /// <summary>id подвижных объектов — их и только их надо пересобирать каждый тик.</summary>
     private readonly List<int> _dynamicIds = [];
 
+    /// <summary>
+    /// Ветки собираются каждый тик (их несут), но список переиспользуется: на карте их
+    /// сотни, и новый список в кадре — это мусор в куче без причины.
+    /// </summary>
+    private readonly List<BranchEntity> _branches = [];
+
     private bool _staticBuilt;
     private int _staticRectsCount = -1;
 
@@ -101,6 +107,17 @@ internal class EntityBuilder
             }
         }
 
+        _branches.Clear();
+
+        foreach (var branch in world.Branches)
+        {
+            var rect = new Rect(branch.Pos, branch.Size).ToEntityRect(settings);
+
+            _branches.Add(new BranchEntity(branch.Id, rect, !branch.IsFree));
+        }
+
+        snapshot.AddRange(_branches);
+
         return snapshot;
     }
 
@@ -144,6 +161,10 @@ internal class EntityBuilder
                     foreach (var part in map.Parts(id))
                         _staticObstacles.Add(new ObstacleEntity(o.Id, part.ToEntityRect(settings), o.Kind));
 
+                    break;
+
+                case Hut hut:
+                    _staticBuildings.Add(new BuildingEntity(hut.Id, absRect, BuildingType.Hut));
                     break;
 
                 case House house:

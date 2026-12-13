@@ -14,6 +14,7 @@ using Sim.Host;
 using Sim.Model;
 using Sim.Model.Entities;
 using Sim.Model.Objects;
+using Sim.Model.Objects.Buildings;
 using Sim.Model.Objects.Obstacles;
 using SimUi;
 using System;
@@ -75,6 +76,12 @@ public static class Program
 
         if (args.Contains("--live"))
             return Bench.RunLive(args.Contains("--big"), IntOption(args, "--size", 1000), IntOption(args, "--obstacles", 160), SpeedOption(args));
+
+        if (args.Contains("--shelter"))
+            return Shelter.Run(
+                SeedValue(args), IntOption(args, "--humans", 20),
+                DoubleOption(args, "--days", 4), DoubleOption(args, "--dt", 1.0),
+                IntOption(args, "--size", 2000), PathOption(args, "--shot", null));
 
         if (args.Contains("--stuck"))
             return Stuck.Run(
@@ -223,9 +230,15 @@ public static class Program
         Check(startSnapshot.Daylight > 0.99, $"мир стартует днём: освещённость {startSnapshot.Daylight:0.00}");
         Check(Math.Abs(startSnapshot.WorldHours - 12) < 0.2, $"время мира на старте — полдень: {startSnapshot.WorldHours:0.00}");
 
+        // Занятие жителя без шалаша — сам шалаш (см. HutTask): он идёт к дереву, трясёт его
+        // или несёт ветку. Важно, что дело у него есть и это видно в панели.
         var walker = startSnapshot.Humans.First();
-        Check(view.WorldHostForTests.GetInfo(walker.ObjectId).Contains("Сейчас: гуляет"),
-            "без дома житель просто гуляет");
+        var walkerInfo = view.WorldHostForTests.GetInfo(walker.ObjectId);
+
+        Check(walkerInfo.Contains("Жилище: шалаш"),
+            "в панели жителя видно, что он строится: шалаш");
+        Check(!walkerInfo.Contains("Сейчас: гуляет") && !walkerInfo.Contains("Сейчас: плана нет"),
+            "у жителя без шалаша есть занятие — добыча веток, а не прогулка");
         Check(startSnapshot.Humans.All(h => !h.IsLying),
             $"на старте дня жители стоят, а не лежат: лежащих {startSnapshot.Humans.Count(h => h.IsLying)}");
 
@@ -913,6 +926,10 @@ public static class Program
         // Домов в мире больше нет: отдых и сон идут под кроной (см. CrownBedPoint).
         // Жителя ставим под крону — иначе проверка меряет не поведение, а длину прогулки
         // до другого конца карты.
+        // Мир без домов: за время проверок житель мог успеть поставить шалаш (ветки падают
+        // сами, а --probe тикает мир часами). Дальше проверяется поведение БЕЗ жилья.
+        human.RemoveHouse();
+
         world.SetTimeSeconds(12 * 3600);   // полдень
         human.SetNeeds(0, 1);              // очень устал
 
@@ -957,7 +974,10 @@ public static class Program
         Check(restEnded, $"отдых кончается сам, когда снят текущий слой (сейчас «{human.CurrentTaskTitle}»)");
         Check(human.FatigueFixed > 0.29,
             $"после отдыха фиксированный слой остался полом: фикс. {human.FatigueFixed:0.000}");
-        Check(Math.Abs(human.Fatigue - human.FatigueFixed) < 1e-6,
+        // Ниже фиксированного слоя отдых не опускает: после отдыха сумма равна полу.
+        // Сверху она может быть чуть больше — в том же тике житель уже вернулся к делу
+        // и, если трясёт дерево, успел набрать работу (см. Needs.Work).
+        Check(human.Fatigue >= human.FatigueFixed - 1e-9,
             $"отдых не опускает усталость ниже фиксированной: {human.Fatigue:0.000} против {human.FatigueFixed:0.000}");
 
         // --- вода по пути ------------------------------------------------------
@@ -995,6 +1015,14 @@ public static class Program
         if (!water.IsInvalid())
             MoveNear(map, terrain, human, water);
 
+        // Ставим его на СУХОЙ берег: стоя в воде он пьёт попутно (SipOnTheWay), жажда
+        // падает до 25 % за секунды, и до настоящего водопоя дело не доходит — проверка
+        // мерила бы попутное питьё вместо похода к воде.
+        var shore = terrain.NearestDryPoint(map[humanId].Pos);
+
+        if (!shore.IsInvalid())
+            MoveNear(map, terrain, human, shore);
+
         human.SetNeeds(1, 0);   // очень хочет пить
 
         var wentToWater = false;
@@ -1003,12 +1031,26 @@ public static class Program
 
         for (var tick = 0; tick < 8000; ++tick)
         {
+            // Пока житель не собрался к воде, держим жажду на пределе. Иначе он «пьёт
+            // попутно», проходя через мокрые клетки (SipOnTheWay): жажда падает ниже 50 %,
+            // шанс прерваться становится копеечным, и проверка меряет случайность, а не
+            // поведение — «на водопой идёт» превращалось в лотерею на каждом сиде.
+            if (!wentToWater)
+                human.SetNeeds(1, 0);
+
             world.Tick(World.SECONDS_PER_TICK);
 
             var title = human.CurrentTaskTitle;
-            wentToWater |= title is "пьёт воду" or "идёт к воде";
+
+            var atWater = title is "пьёт воду" or "идёт к воде";
+
+            wentToWater |= atWater;
             drankEnough |= human.Thirst < 0.5;
-            backToDay |= wentToWater && title is "гуляет" or "отдыхает" or "отдыхает дома";
+
+            // «вернулся к делу» — это не конкретное название задачи, а любая ходьба по
+            // своему занятию: у жителя без шалаша это «идёт за веткой» или «идёт к дереву»
+            // (см. HutTask), с шалашем — «гуляет».
+            backToDay |= wentToWater && !atWater && human.Activity == HumanActivity.Walking;
 
             if (drankEnough && backToDay)
                 break;
@@ -1144,7 +1186,10 @@ public static class Program
 
         Results.Add($"место под кроной за {CROWN_BED_DRAWS} броска: разных точек {distinct}, от основания ствола (доля ширины кроны): медиана {median:0.00}, дальше {FAR_FROM_TRUNK:0.00} — {far}");
 
-        Check(distinct > CROWN_BED_DRAWS * 0.9, $"место под кроной случайное, а не одно на всех: {distinct} разных точек из {CROWN_BED_DRAWS}");
+        // Порог 0.8, а не 0.9: если полоса у ствола занята, место ищется кольцами наружу,
+        // а это дискретный набор точек — он и даёт повторы. Смысл проверки в другом:
+        // точки не должны быть одной и той же точкой на всех.
+        Check(distinct > CROWN_BED_DRAWS * 0.8, $"место под кроной случайное, а не одно на всех: {distinct} разных точек из {CROWN_BED_DRAWS}");
         Check(underCrown == points.Count, $"все точки сна — под кроной: {underCrown} из {points.Count}");
         Check(passable == points.Count, $"все точки сна проходимы: {passable} из {points.Count}");
         Check(median < FAR_FROM_TRUNK / 2, $"точки сна — у основания ствола: медиана {median:0.00} ширины кроны");
@@ -1615,6 +1660,9 @@ public static class Program
         // --- переход через реку -------------------------------------------------
         CheckRiverCrossing(map, world, terrain, finder, profiler, humanId);
 
+        // --- ветки и шалаш -----------------------------------------------------
+        CheckTreeBranches(world, terrain);
+
         Results.Add("детали жителя:\n" + Indent(worldHost.GetInfo(humanId)));
 
         // --- плавность движения ----------------------------------------------
@@ -1675,6 +1723,11 @@ public static class Program
 
         // --- потребности в деле: отдых, вода, сон --------------------------------
         CheckNeedsBehaviour(host, worldHost, world, map, terrain, humanId);
+
+        // --- шалаш из тридцати веток ------------------------------------------
+        // Отдельный житель: проверка выдаёт ему шалаш, а общему жителю он помешал бы
+        // в проверках «без дома спит под кроной».
+        CheckShelter(host, world, map, humanId);
 
         host.StopAsync().GetAwaiter().GetResult();
         host.Dispose();
@@ -1917,6 +1970,136 @@ public static class Program
     /// плыть против течения: план обязан вести его поперёк русла (или по течению), а не
     /// «как будто воды нет». Проверяем настоящими шагами: план → Map.TryMove → план заново.
     /// </summary>
+    /// <summary>
+    /// Ветки: за час тряски шанс доходит до 100 %, а сама ветка падает в течение
+    /// минуты-другой; без тряски те же 100 % — за две недели, и срок у каждого дерева свой.
+    /// </summary>
+    private static void CheckTreeBranches(World world, TerrainGrid terrain)
+    {
+        var trees = world.Trees;
+
+        Check(trees.Count > 10, $"на карте есть деревья с ветками: {trees.Count}");
+        Check(trees.All(tree => tree.BranchCharge is >= 0 and <= 1),
+            "у каждого дерева свой прогресс ветки: 0…100 %");
+
+        var tree = trees.FirstOrDefault();
+
+        if (tree is null)
+            return;
+
+        // час тряски — и шанс 100 %: ровно это и обещано вместо двух недель
+        tree.SetBranchCharge(0);
+
+        for (int minute = 0; minute < 60; ++minute)
+            tree.GrowBranch(ForestObstacle.SHAKE_SECONDS / 60, shaken: true);
+
+        Check(Math.Abs(tree.BranchCharge - 1) < 1e-9,
+            $"час тряски — и ветка созрела: {tree.BranchCharge:P0}");
+
+        var dropped = false;
+
+        for (int second = 0; second < 30 * 60 && !dropped; ++second)
+            dropped = tree.TryDropBranch(1);
+
+        Check(dropped, "созревшая ветка падает в течение получаса");
+        Check(tree.BranchCharge == 0, $"после падения шанс снова ноль: {tree.BranchCharge:P0}");
+
+        // без тряски те же две недели, но срок у дерева свой (±15 %) — «не ровно»
+        var slow = trees.Skip(1).FirstOrDefault() ?? tree;
+
+        slow.SetBranchCharge(0);
+        slow.GrowBranch(ForestObstacle.NATURAL_SECONDS * 0.8);
+
+        Check(slow.BranchCharge < 1,
+            $"через 11 дней без тряски ветка ещё не созрела: {slow.BranchCharge:P0}");
+
+        slow.GrowBranch(ForestObstacle.NATURAL_SECONDS * 0.4);
+
+        Check(slow.BranchCharge >= 1 - 1e-9,
+            $"через две недели с небольшим — созрела: {slow.BranchCharge:P0}");
+
+        // ветка — отдельный предмет на земле, а не «счётчик в дереве»
+        var before = world.Branches.Count;
+        var branch = world.DropBranch(tree);
+
+        Check(branch is not null, "ветка упала на землю отдельным предметом");
+        Check(world.Branches.Count == before + 1, "ветка попала в список предметов мира");
+
+        if (branch is not null)
+        {
+            Check(branch.IsFree && !branch.Pos.IsInvalid(), "ветка лежит и свободна — её можно поднять");
+            Check(terrain.IsPassable(branch.Pos), "ветка лежит там, где можно стоять");
+        }
+    }
+
+    /// <summary>
+    /// Шалаш: 29 веток — ещё не жилище, 30 — жилище, и ветки уходят на постройку.
+    /// Житель получает шалаш как дом (в нём спят и отдыхают), а сам возвращается к прогулкам.
+    /// </summary>
+    private static void CheckShelter(Microsoft.Extensions.Hosting.IHost host, World world, Map map, int humanId)
+    {
+        var human = host.Services.GetRequiredService<HumanFactory>().Build();
+
+        Check(map.TryPlace(human.Id, human.RandStartRect(map)), "житель для проверки шалаша поставлен на карту");
+        world.AddObject(human);
+
+        Check(human.NeedsShelter, "житель без шалаша: свободное время уходит на ветки");
+        Check(human.HutSite.IsInvalid(), "место под шалаш ещё не выбрано");
+
+        var site = map.RandomFreeRectForPath(human.Size);
+
+        Check(!site.IsInvalid(), $"свободное место под шалаш находится: {site}");
+
+        if (site.IsInvalid())
+            return;
+
+        human.SetHutSite(site);
+
+        // Житель складывает ветки стоя на своём месте — ставим его туда же, иначе
+        // проверка «после постройки он вне стен» пройдёт сама собой.
+        map.TryMove(human.Id, site.Center - map[human.Id].Pos);
+
+        Check(site.Contains(map[human.Id].Pos), "житель стоит на месте шалаша");
+
+        for (int i = 0; i < Hut.BRANCHES_REQUIRED - 1; ++i)
+            world.SpawnBranchAt(BranchIn(site));
+
+        var pile = world.BranchesIn(site);
+
+        Check(pile.Count == Hut.BRANCHES_REQUIRED - 1,
+            $"на месте шалаша лежит {pile.Count} веток из {Hut.BRANCHES_REQUIRED}");
+
+        Check(!world.TryBuildShelter(human), $"{pile.Count} веток — шалаша ещё нет");
+        Check(human.Homeless, "без тридцатой ветки жилища нет");
+
+        world.SpawnBranchAt(BranchIn(site));
+
+        var before = world.Branches.Count;
+
+        Check(world.TryBuildShelter(human), $"{Hut.BRANCHES_REQUIRED} веток — шалаш встал");
+        Check(human.House is Hut, "шалаш стал жилищем жителя (у него есть дом)");
+        Check(!human.NeedsShelter, "с шалашом житель возвращается к праздной жизни");
+        Check(world.Branches.Count == before - Hut.BRANCHES_REQUIRED,
+            $"ветки ушли на постройку: осталось {world.Branches.Count} вместо {before}");
+        Check(world.Huts.Contains((Hut)human.House), "шалаш попал в мир как постройка");
+        Check(world.Objects.ContainsKey(human.House.Id), "шалаш есть среди объектов мира");
+        Check(world.Objects.GetValueOrDefault(human.House.Id) is Hut hut && hut.Owner == human,
+            "хозяин шалаша — тот, кто его построил");
+
+        // Шалаш встал там, где житель стоял: стену он не должен оказаться вокруг себя,
+        // иначе шаг из неё запрещён и он останется внутри навсегда.
+        Check(!human.HutSite.Contains(map[human.Id].Pos),
+            $"после постройки житель стоит вне стен шалаша: {map[human.Id].Pos}");
+    }
+
+    /// <summary>Случайная точка внутри площадки шалаша: там житель и складывает ветки.</summary>
+    private static Point BranchIn(Sim.Geometry.Rect site)
+    {
+        return new Point(
+            site.Left + site.Width * (0.2 + 0.6 * Sim.Utils.RND.Double()),
+            site.Top + site.Height * (0.2 + 0.6 * Sim.Utils.RND.Double()));
+    }
+
     private static void CheckRiverCrossing(Map map, World world, TerrainGrid terrain, PathFinder finder, PathProfiler profiler, int humanId)
     {
         var river = world.Objects.Values.OfType<RiverObstacle>().FirstOrDefault();

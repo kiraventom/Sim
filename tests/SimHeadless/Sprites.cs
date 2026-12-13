@@ -93,6 +93,8 @@ internal static class Sprites
             new Row("дерево", "крона 6 м, ствол 0,7 м", 6.0, [1f, 2f, 4f], SpriteKind.Tree),
             new Row("камень", "валун 1 м", 1.0, [1f, 8f, 30f], SpriteKind.Rock),
             new Row("дом", "10 × 10 м", 10.0, [1f, 2f, 3f], SpriteKind.House),
+            new Row("шалаш", "4 × 4 м, жилище из 30 веток", 4.0, [1f, 4f, 10f], SpriteKind.Hut),
+            new Row("ветка", "0,6 м — то, что житель несёт в руках", 0.6, [4f, 16f, 30f], SpriteKind.Branch),
             new Row("житель", "0,5 м в плане", 0.5, [4f, 16f, 30f], SpriteKind.Human),
             new Row("житель лёжа", "отдых и сон: поворот на бок вокруг подошвы", 0.5, [4f, 16f, 30f], SpriteKind.Human, true),
         };
@@ -182,8 +184,10 @@ internal static class Sprites
         var props = new List<(float Depth, SpriteKind Kind, SKRect Ground)>();
         var humans = new List<SKRect>();
 
-        // деревня: дома стоят на прогалине, вокруг — рощи
+        // деревня: дома стоят на прогалине, вокруг — рощи. Один шалаш: рядом с ним
+        // лежат ветки — так выглядит житель, который ещё строится.
         var houses = new[] { (X: 545.0, Y: 455.0), (X: 675.0, Y: 495.0), (X: 470.0, Y: 520.0) };
+        var hut = (X: 610.0, Y: 570.0);
         var houseSize = (float)(10 * pixelsPerMeter);
 
         // три рощи: стволы стоят плотно, кроны перекрываются
@@ -228,6 +232,23 @@ internal static class Sprites
             var ground = new SKRect((float)x - houseSize / 2, (float)y - houseSize, (float)x + houseSize / 2, (float)y);
 
             props.Add((ground.Bottom, SpriteKind.House, ground));
+        }
+
+        var hutSize = (float)(4 * pixelsPerMeter);
+        var hutGround = new SKRect(
+            (float)hut.X - hutSize / 2, (float)hut.Y - hutSize,
+            (float)hut.X + hutSize / 2, (float)hut.Y);
+
+        props.Add((hutGround.Bottom, SpriteKind.Hut, hutGround));
+
+        // склад у шалаша: ветки лежат кучкой, как их и складывает житель
+        for (int i = 0; i < 7; ++i)
+        {
+            var size = (float)(0.6 * pixelsPerMeter);
+            var bx = (float)(hut.X - hutSize * 0.75 + rnd.NextDouble() * hutSize * 1.5);
+            var by = (float)(hut.Y + 6 + rnd.NextDouble() * 26);
+
+            props.Add((by, SpriteKind.Branch, new SKRect(bx - size / 2, by - size, bx + size / 2, by)));
         }
 
         for (int i = 0; i < 14; ++i)
@@ -317,6 +338,14 @@ internal static class Sprites
 
             case SpriteKind.House:
                 SpritePainter.DrawHouse(canvas, ground, Brushes.BuildingWall, Brushes.Building);
+                break;
+
+            case SpriteKind.Hut:
+                SpritePainter.DrawHut(canvas, ground, Brushes.Hut, Brushes.HutEntrance);
+                break;
+
+            case SpriteKind.Branch:
+                SpritePainter.DrawBranch(canvas, ground, Brushes.Branch, id);
                 break;
 
             case SpriteKind.Human:
