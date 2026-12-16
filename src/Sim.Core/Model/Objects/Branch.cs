@@ -43,6 +43,12 @@ internal sealed class Branch : SimObject
     /// <summary>Ветка ничья: её может подобрать любой житель.</summary>
     public const int NO_OWNER = -1;
 
+    /// <summary>Ветка не с дерева: её положили руками или о её дереве ничего не известно.</summary>
+    public const int NO_TREE = -1;
+
+    /// <summary>За веткой никто не идёт.</summary>
+    public const int NO_CLAIM = -1;
+
     public Branch(int id, WorldSettings settings) : base(id, settings.CellsSize(WorldSettings.Meters(SIZE_METERS)))
     {
     }
@@ -54,6 +60,30 @@ internal sealed class Branch : SimObject
     public bool IsFree { get; private set; } = true;
 
     /// <summary>
+    /// Кто идёт за этой веткой (<see cref="NO_CLAIM"/> — никто).
+    ///
+    /// Нужна, чтобы шедший за веткой не находил на её месте пусто: соседи ходят по тем же
+    /// местам, и без заявки ветку забирал тот, кто оказался ближе, а другой только зря
+    /// проходил свои метры. Заявку снимает тот, кто её поставил: взял ветку, положил её
+    /// или бросил цель (см. <see cref="ReleaseClaim"/>).
+    /// </summary>
+    public int ClaimedBy { get; private set; } = NO_CLAIM;
+
+    /// <summary>Житель пошёл за этой веткой — она его, пока он не бросит цель.</summary>
+    public void Claim(int humanId)
+    {
+        if (IsFree)
+            ClaimedBy = humanId;
+    }
+
+    /// <summary>Цель брошена (маршрут не построился): ветку снова может взять любой.</summary>
+    public void ReleaseClaim(int humanId)
+    {
+        if (ClaimedBy == humanId)
+            ClaimedBy = NO_CLAIM;
+    }
+
+    /// <summary>
     /// Чья это ветка: id жителя, который её вытряс (<see cref="NO_OWNER"/> — ничья).
     ///
     /// Своё житель узнаёт, чужое не берёт: иначе трясёшь дерево час, отходишь отдохнуть —
@@ -63,6 +93,15 @@ internal sealed class Branch : SimObject
 
     /// <summary>Откуда ветка падает — точка в кроне дерева (только для картинки).</summary>
     public Point FallFrom { get; private set; } = Point.INVALID;
+
+    /// <summary>
+    /// Дерево, с которого ветка свалилась (<see cref="NO_TREE"/> — неизвестно).
+    ///
+    /// Нужно панели и подсветке: тап по ветке показывает, откуда она взялась, а тап по
+    /// дереву — все его ветки. Дерево остаётся записанным и после того, как ветку подняли
+    /// и унесли: «с какого дерева свалилась» — свойство ветки, а не её места.
+    /// </summary>
+    public int SourceTree { get; private set; } = NO_TREE;
 
     /// <summary>Когда по часам мира ветка долетает до земли (<see cref="FALL_SECONDS"/>).</summary>
     public double FallEndsAt { get; private set; } = double.NegativeInfinity;
@@ -84,6 +123,7 @@ internal sealed class Branch : SimObject
     {
         IsFree = false;
         Owner = NO_OWNER;
+        ClaimedBy = NO_CLAIM;
         Land();
     }
 
@@ -91,21 +131,29 @@ internal sealed class Branch : SimObject
     /// Ветка упала с дерева: легла в <paramref name="pos"/> и теперь принадлежит тому,
     /// кто её вытряс. С <paramref name="from"/> она начинает падать — это видно на карте.
     /// </summary>
-    internal void Drop(Point pos, Point from, int owner, double endsAt)
+    internal void Drop(Point pos, Point from, int owner, double endsAt, int sourceTree = NO_TREE)
     {
         Pos = pos;
         IsFree = true;
         Owner = owner;
+        ClaimedBy = NO_CLAIM;
         FallFrom = from;
         FallEndsAt = endsAt;
+        SourceTree = sourceTree;
     }
 
-    /// <summary>Житель положил ветку на землю (у своего шалаша) — она снова ничья.</summary>
-    internal void Put(Point pos)
+    /// <summary>
+    /// Житель положил ветку на землю (у своего шалаша) — она снова ничья.
+    /// Дерево, с которого она свалилась, остаётся записанным: ветка от этого не перестала
+    /// быть веткой того дерева.
+    /// </summary>
+    internal void Put(Point pos, int sourceTree = NO_TREE)
     {
         Pos = pos;
         IsFree = true;
         Owner = NO_OWNER;
+        ClaimedBy = NO_CLAIM;
+        SourceTree = sourceTree;
         Land();
     }
 
@@ -116,5 +164,6 @@ internal sealed class Branch : SimObject
         FallEndsAt = double.NegativeInfinity;
     }
 
-    public override string ToString() => $"Branch {Id} at {Pos}, free {IsFree}, owner {Owner}";
+    public override string ToString() =>
+        $"Branch {Id} at {Pos}, free {IsFree}, owner {Owner}, tree {SourceTree}";
 }

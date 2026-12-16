@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using Microsoft.Extensions.Logging;
 using Sim.Geometry;
@@ -129,6 +129,10 @@ internal class EntityBuilder
         }
 
         snapshot.AddRange(_branches);
+
+        // связанные объекты — по текущему выбору: житель ↔ его шалаш и ветки, ветка ↔ её
+        // дерево и хозяин (см. World.CollectRelated). Пустой выбор чистит множество
+        world.CollectRelated(SelectedObjectId, snapshot.RelatedBuffer);
 
         return snapshot;
     }

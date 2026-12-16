@@ -61,22 +61,27 @@
             </WrapPanel>
         </Border>
 
-        <!-- Компактные панели под картой: состояние мира и детали выбранного объекта.
-             Списка жителей больше нет — объект выбирается тапом по карте. -->
+        <!-- Панели под картой: состояние мира и детали выбранного объекта. Списка жителей
+             больше нет — объект выбирается тапом по карте. Обе колонки одной высоты и
+             прокручиваются каждая сама: раньше у панели объекта стоял MaxHeight=120, и
+             тринадцать строк жителя (имя, дела, нужды, жилище, перки) уезжали под скролл,
+             хотя рядом стояла высокая колонка мира. Общий потолок — чтобы длинный текст не
+             съел карту целиком. -->
         <Border Grid.Row="3" Background="#1A1A1A" BorderThickness="0,1,0,0" BorderBrush="#333333">
-            <Grid ColumnDefinitions="*,*" Margin="8,5,8,6">
-                <StackPanel>
+            <Grid ColumnDefinitions="*,*" Margin="8,5,8,6" MaxHeight="320">
+                <Grid RowDefinitions="Auto,*">
                     <TextBlock Text="мир" FontSize="10" Foreground="#777777" />
-                    <TextBlock Name="WorldInfoText" FontSize="10" Margin="0,2,0,0"
-                               TextWrapping="Wrap" Foreground="#CCCCCC" />
-                </StackPanel>
+                    <ScrollViewer Grid.Row="1" Margin="0,2,0,0">
+                        <TextBlock Name="WorldInfoText" FontSize="10" TextWrapping="Wrap" Foreground="#CCCCCC" />
+                    </ScrollViewer>
+                </Grid>
 
-                <StackPanel Grid.Column="1" Margin="10,0,0,0">
+                <Grid Grid.Column="1" RowDefinitions="Auto,*" Margin="10,0,0,0">
                     <TextBlock Text="выбранный объект" FontSize="10" Foreground="#777777" />
-                    <ScrollViewer MaxHeight="120" Margin="0,2,0,0">
+                    <ScrollViewer Grid.Row="1" Margin="0,2,0,0">
                         <TextBlock Name="ObjectInfoText" FontSize="10" TextWrapping="Wrap" Foreground="#CCCCCC" />
                     </ScrollViewer>
-                </StackPanel>
+                </Grid>
             </Grid>
         </Border>
 

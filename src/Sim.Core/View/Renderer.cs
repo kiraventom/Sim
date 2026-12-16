@@ -330,13 +330,13 @@ public abstract class Renderer
             if (entity.Kind is not (ObstacleKind.Lake or ObstacleKind.River))
                 continue;
 
-            var isSelected = entity.ObjectId == selectedObjectId;
-            var brush = Brushes.ObstaclePaint(entity.Kind, isSelected);
+            var highlight = HighlightOf(entity.ObjectId, selectedObjectId);
+            var brush = Brushes.ObstaclePaint(entity.Kind, highlight);
 
             var rect = ToScreenRect(entity.Rect);
             DrawScreenRect(canvas, ref rect, brush);
 
-            if (isSelected)
+            if (highlight == Highlight.Selected)
                 DrawInfo(canvas, rect, entity.ObjectId);
         }
     }
@@ -345,12 +345,13 @@ public abstract class Renderer
     {
         foreach (var entity in _snapshot.PathParts)
         {
-            var isSelected = entity.ObjectId == selectedObjectId;
+            var highlight = HighlightOf(entity.ObjectId, selectedObjectId);
             var brush = entity switch
             {
                 PathPartEntity p when p.IsRebuilt == true => Brushes.RebuiltPath,
                 PathPartEntity p when p.IsFrozen == true => Brushes.FrozenPath,
-                {} when isSelected => Brushes.SelectedPath,
+                _ when highlight == Highlight.Selected => Brushes.SelectedPath,
+                _ when highlight == Highlight.Related => Brushes.RelatedPath,
                 _ => Brushes.Path
             };
 
@@ -453,16 +454,18 @@ public abstract class Renderer
 
     private void DrawProp(SKCanvas canvas, in Prop prop, int selectedObjectId)
     {
-        var selected = prop.Id == selectedObjectId;
+        var highlight = HighlightOf(prop.Id, selectedObjectId);
+        var selected = highlight == Highlight.Selected;
+        var related = highlight == Highlight.Related;
 
         switch (prop.Kind)
         {
             case PropKind.Tree:
                 SpritePainter.DrawTree(
                     canvas, prop.Ground,
-                    Brushes.ObstaclePaint(ObstacleKind.Forest, selected),
-                    selected ? Brushes.SelectedForestEdge : Brushes.ForestEdge,
-                    Brushes.ObstaclePaint(ObstacleKind.Trunk, selected),
+                    Brushes.ObstaclePaint(ObstacleKind.Forest, highlight),
+                    selected ? Brushes.SelectedForestEdge : related ? Brushes.RelatedForestEdge : Brushes.ForestEdge,
+                    Brushes.ObstaclePaint(ObstacleKind.Trunk, highlight),
                     prop.Id,
                     ShakeOf(prop.Id));
                 break;
@@ -470,33 +473,34 @@ public abstract class Renderer
             case PropKind.Rock:
                 SpritePainter.DrawRock(
                     canvas, prop.Ground,
-                    Brushes.ObstaclePaint(ObstacleKind.Rock, selected),
-                    selected ? Brushes.SelectedRockShadow : Brushes.RockShadow,
+                    Brushes.ObstaclePaint(ObstacleKind.Rock, highlight),
+                    selected ? Brushes.SelectedRockShadow : related ? Brushes.RelatedRockShadow : Brushes.RockShadow,
                     prop.Id);
                 break;
 
             case PropKind.House:
                 SpritePainter.DrawHouse(
                     canvas, prop.Ground,
-                    selected ? Brushes.SelectedBuildingWall : Brushes.BuildingWall,
-                    selected ? Brushes.SelectedBuilding : Brushes.Building);
+                    selected ? Brushes.SelectedBuildingWall : related ? Brushes.RelatedBuildingWall : Brushes.BuildingWall,
+                    selected ? Brushes.SelectedBuilding : related ? Brushes.RelatedBuilding : Brushes.Building);
                 break;
 
             case PropKind.Hut:
                 SpritePainter.DrawHut(
                     canvas, prop.Ground,
-                    selected ? Brushes.SelectedHut : Brushes.Hut,
+                    selected ? Brushes.SelectedHut : related ? Brushes.RelatedHut : Brushes.Hut,
                     Brushes.HutEntrance);
                 break;
 
             case PropKind.Branch:
                 SpritePainter.DrawBranch(
                     canvas, prop.Ground,
-                    selected ? Brushes.SelectedBranch : Brushes.Branch,
+                    selected ? Brushes.SelectedBranch : related ? Brushes.RelatedBranch : Brushes.Branch,
                     prop.Id);
                 break;
         }
 
+        // имя — только у выбранного: у связанных объектов подписи закрыли бы карту
         if (selected)
             DrawLabelAboveSprite(canvas, prop.Ground, SpritePainter.UpFactor(UpFor(prop.Kind)), prop.Id);
     }
@@ -519,11 +523,17 @@ public abstract class Renderer
     {
         foreach (var entity in _snapshot.Humans)
         {
-            var isSelected = entity.ObjectId == selectedObjectId;
+            var highlight = HighlightOf(entity.ObjectId, selectedObjectId);
+            var isSelected = highlight == Highlight.Selected;
             var rect = ToScreenRect(entity.Rect);
 
             SpritePainter.DrawHuman(canvas, rect,
-                isSelected ? Brushes.SelectedHuman : Brushes.Human,
+                highlight switch
+                {
+                    Highlight.Selected => Brushes.SelectedHuman,
+                    Highlight.Related => Brushes.RelatedHuman,
+                    _ => Brushes.Human,
+                },
                 entity.Pose, entity.ObjectId,
                 Animated ? entity.Action : HumanAction.Idle,
                 Phase);
@@ -557,6 +567,16 @@ public abstract class Renderer
 
         return MathF.Sin(Phase * 7f + id % 17);
     }
+
+    /// <summary>
+    /// Как показать объект: обычный, выбранный тапом или связанный с выбранным. Связанные
+    /// (шалаш выбранного жителя, дерево выбранной ветки) подсвечиваются жёлтым — см.
+    /// <see cref="Highlight"/>.
+    /// </summary>
+    private Highlight HighlightOf(int objectId, int selectedObjectId) =>
+        objectId == selectedObjectId ? Highlight.Selected
+        : _snapshot.RelatedIds.Contains(objectId) ? Highlight.Related
+        : Highlight.None;
 
     /// <summary>Трясут ли это дерево прямо сейчас (список короткий, словарь не нужен).</summary>
     private bool IsShaken(int id)
@@ -607,7 +627,12 @@ public abstract class Renderer
 
             SpritePainter.DrawBranch(
                 canvas, ground,
-                entity.ObjectId == selectedObjectId ? Brushes.SelectedBranch : Brushes.Branch,
+                HighlightOf(entity.ObjectId, selectedObjectId) switch
+                {
+                    Highlight.Selected => Brushes.SelectedBranch,
+                    Highlight.Related => Brushes.RelatedBranch,
+                    _ => Brushes.Branch,
+                },
                 entity.ObjectId);
         }
     }

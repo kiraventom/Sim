@@ -184,6 +184,15 @@ internal abstract class Movable : SimObject
     {
         Profile = PathProfile.None;
         PathCooldown = 0;
+
+        // Заявка, которая ещё считается в потоке поиска, тоже бросается: ответа на неё
+        // житель уже не ждёт (задача сменилась или его перенесли — см. World.MoveToBed и
+        // MoveNear в тестах). Без этого пришедший через тик-два ответ принимался как свой
+        // (см. IsAnswerTo) и уводил жителя по старому маршруту — например, от ветки,
+        // которая лежит у него под ногами.
+        PlanTarget = Point.INVALID;
+        RequestedTarget = Point.INVALID;
+        RequestedGoal = Point.INVALID;
     }
 
     protected abstract Point GetNewTarget();

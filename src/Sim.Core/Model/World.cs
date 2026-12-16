@@ -274,7 +274,7 @@ internal class World
         // с кроны ветка летит вниз: точка в кроне — только для картинки, лежит она сразу
         var from = tree.Parts.Count > 0 ? tree.Parts[0].Center : Point.INVALID;
 
-        branch.Drop(point, from, ownerId, TimeSeconds + Branch.FALL_SECONDS);
+        branch.Drop(point, from, ownerId, TimeSeconds + Branch.FALL_SECONDS, tree.Id);
         _branches.Add(branch);
         ++BranchesDropped;
 
@@ -329,7 +329,7 @@ internal class World
             if (point.IsInvalid())
                 continue;
 
-            PutBranchAt(point);
+            PutBranchAt(point, _trees[order[i]].Id);
             ++placed;
         }
 
@@ -392,6 +392,10 @@ internal class World
             if (candidate.Owner != Branch.NO_OWNER && candidate.Owner != selfId)
                 continue;
 
+            // за веткой уже идёт сосед: вдвоём одну ветку не подбирают (см. Branch.ClaimedBy)
+            if (candidate.ClaimedBy != Branch.NO_CLAIM && candidate.ClaimedBy != selfId)
+                continue;
+
             if (InAnyHutSite(candidate.Pos))
                 continue;
 
@@ -436,8 +440,130 @@ internal class World
         return found;
     }
 
-    /// <summary>Положить ветку в точку (житель принёс её к шалашу и разжал руки).</summary>
-    public void PutBranch(Branch branch, Point point) => branch.Put(point);
+    /// <summary>
+    /// Положить ветку в точку (житель принёс её к шалашу и разжал руки). Дерево, с которого
+    /// ветка свалилась, за ней сохраняется (см. <see cref="Branch.SourceTree"/>).
+    /// </summary>
+    public void PutBranch(Branch branch, Point point) => branch.Put(point, branch.SourceTree);
+
+    /// <summary>Ветка по id (null — такой ветки в мире нет). Ветки не стоят на карте, поэтому их ищут отдельно.</summary>
+    public Branch FindBranch(int id)
+    {
+        foreach (var branch in _branches)
+        {
+            if (branch.Id == id)
+                return branch;
+        }
+
+        return null;
+    }
+
+    /// <summary>Житель по id (null — это не житель).</summary>
+    public Human FindHuman(int id) => _objects.GetValueOrDefault(id) as Human;
+
+    /// <summary>
+    /// Что показать подсветкой рядом с выбранным объектом — «связанное»: у жителя его жильё,
+    /// ветка в руках, склад на его месте под шалаш и дерево, которое он трясёт; у ветки —
+    /// дерево, с которого она свалилась, и хозяин; у дерева — его ветки и тот, кто его трясёт.
+    /// Отдельный обход, потому что жители и дома стоят на карте, а ветки — нет.
+    /// </summary>
+    public void CollectRelated(int id, ICollection<int> into)
+    {
+        into.Clear();
+
+        if (id < 0)
+            return;
+
+        if (_objects.TryGetValue(id, out var obj))
+        {
+            switch (obj)
+            {
+                case Human human:
+                    CollectForHuman(human, into);
+                    break;
+
+                case House house:
+                    CollectForHouse(house, into);
+                    break;
+
+                case ForestObstacle tree:
+                    CollectForTree(tree, into);
+                    break;
+            }
+
+            return;
+        }
+
+        if (FindBranch(id) is Branch branch)
+            CollectForBranch(branch, into);
+    }
+
+    /// <summary>У жителя: жильё, ветка в руках, склад на его месте и дерево, которое он трясёт.</summary>
+    private void CollectForHuman(Human human, ICollection<int> into)
+    {
+        if (human.House is House house)
+            into.Add(house.Id);
+
+        if (human.Carried is Branch carried)
+            into.Add(carried.Id);
+
+        if (!human.HutSite.IsInvalid())
+        {
+            foreach (var branch in _branches)
+            {
+                if (branch.IsFree && human.HutSite.Contains(branch.Pos))
+                    into.Add(branch.Id);
+            }
+        }
+
+        if (human.Hut?.ShakingTree is ForestObstacle tree)
+            into.Add(tree.Id);
+    }
+
+    /// <summary>У дома (и шалаша): хозяин и ветки на его площадке.</summary>
+    private void CollectForHouse(House house, ICollection<int> into)
+    {
+        if (house.Owner is Human owner)
+            into.Add(owner.Id);
+
+        if (!Map.Rects.TryGetValue(house.Id, out var rect))
+            return;
+
+        foreach (var branch in _branches)
+        {
+            if (branch.IsFree && rect.Contains(branch.Pos))
+                into.Add(branch.Id);
+        }
+    }
+
+    /// <summary>
+    /// У ветки: дерево, с которого она свалилась, хозяин и тот, кто за ней идёт
+    /// (см. <see cref="Branch.ClaimedBy"/>).
+    /// </summary>
+    private void CollectForBranch(Branch branch, ICollection<int> into)
+    {
+        if (branch.SourceTree != Branch.NO_TREE)
+            into.Add(branch.SourceTree);
+
+        if (branch.Owner != Branch.NO_OWNER)
+            into.Add(branch.Owner);
+
+        if (branch.ClaimedBy != Branch.NO_CLAIM)
+            into.Add(branch.ClaimedBy);
+    }
+
+    /// <summary>У дерева: его ветки на земле и житель, который его трясёт.</summary>
+    private void CollectForTree(ForestObstacle tree, ICollection<int> into)
+    {
+        foreach (var branch in _branches)
+        {
+            if (branch.IsFree && branch.SourceTree == tree.Id)
+                into.Add(branch.Id);
+        }
+
+        if (tree.ReservedBy != ForestObstacle.NO_SHAKER)
+            into.Add(tree.ReservedBy);
+    }
 
     /// <summary>
     /// Дерево, которое стоит потрясти: среди ближних берётся самое созревшее, а не просто
@@ -673,11 +799,11 @@ internal class World
     }
 
     /// <summary>Положить на землю новую ничью ветку — она лежит с этого момента, а не падает.</summary>
-    private Branch PutBranchAt(Point point)
+    private Branch PutBranchAt(Point point, int sourceTree = Branch.NO_TREE)
     {
         var branch = new Branch(Ids.NewTransientId(), Settings);
 
-        branch.Put(point);
+        branch.Put(point, sourceTree);
         _branches.Add(branch);
 
         return branch;

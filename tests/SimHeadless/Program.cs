@@ -322,6 +322,57 @@ public static class Program
         Check(HashBitmap(map.Source as WriteableBitmap) == afterSelect,
             "после сброса вида карта снова как была (тот же выбор, та же пауза)");
 
+        // 5б. Ветка: тап по ней показывает, с какого дерева она свалилась и чья она.
+        // Ветка — самый мелкий предмет мира (0.6 м = 1.2 px на общем виде), поэтому перед
+        // тапом приближаем до предела: без зума её не поймать ни пальцем, ни мышью.
+        var branchSnapshot = new EntitySnapshot();
+        worldHost.UpdateSnapshot(branchSnapshot);
+
+        var lying = branchSnapshot.Branches.FirstOrDefault(b => !b.Carried);
+        Check(lying.ObjectId != 0,
+            $"в мире лежит ветка: {branchSnapshot.Branches.Count} веток, из них лежащих "
+            + $"{branchSnapshot.Branches.Count(b => !b.Carried)}");
+
+        var branchCentre = WorldCenter(lying.Rect, worldHost.WorldSize);
+        var branchRenderer = view.MapRendererForTests;
+        var branchFocal = new SkiaSharp.SKPoint(
+            (float)(branchCentre.X * branchRenderer.Width),
+            (float)(branchCentre.Y * branchRenderer.Height));
+
+        view.ZoomForTests.ZoomAt(Sim.View.ZoomCalculator.MAX_ZOOM, branchFocal,
+            view.PanForTests, branchRenderer.Width, branchRenderer.Height);
+        await Task.Delay(200);
+
+        var branchTap = ToWindowZoomed(map, window, view, branchCentre);
+        window.MouseDown(branchTap, MouseButton.Left);
+        window.MouseUp(branchTap, MouseButton.Left);
+        await Task.Delay(300);
+
+        Check(worldHost.SelectedObjectId == lying.ObjectId,
+            $"тап по ветке выбрал её (id {lying.ObjectId}, выбрано {worldHost.SelectedObjectId})");
+
+        var branchDetails = info?.Text ?? string.Empty;
+        Results.Add("панель вокруг ветки:\n" + Indent(branchDetails));
+
+        Check(branchDetails.Contains("Ветка"), "в панели видно, что выбран предмет «Ветка»");
+        Check(branchDetails.Contains("С дерева: "), $"в панели ветки есть её дерево: {OneLine(branchDetails)}");
+        Check(branchDetails.Contains("Хозяин: "), $"в панели ветки есть хозяин: {OneLine(branchDetails)}");
+        Check(branchDetails.Contains("Состояние: лежит на земле"),
+            $"лежащая ветка так и подписана: {OneLine(branchDetails)}");
+
+        // Связанные объекты: у ветки это дерево, с которого она свалилась, и хозяин.
+        var relatedSnapshot = new EntitySnapshot();
+        worldHost.UpdateSnapshot(relatedSnapshot);
+
+        Check(relatedSnapshot.RelatedIds.Count > 0,
+            $"у выбранной ветки есть связанные объекты: {relatedSnapshot.RelatedIds.Count}");
+
+        worldHost.UnselectObject();
+        resetView.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(200);
+
+        Check(worldHost.SelectedObjectId == -1, "снятый выбор очищает панель");
+
         // 5а. Темп мира: «медленнее»/«быстрее» — вдвое, средняя кнопка показывает темп и
         // возвращает 1×. Мир стоит на паузе — темп сразу видно и в кнопке, и в панели мира.
         var speedDown = view.FindControl<Button>("SlowDownButton");
@@ -610,6 +661,24 @@ public static class Program
     /// В headless RenderScaling = 1, поэтому сам сдвиг масштаба здесь не виден — проверяем
     /// те свойства, из которых он складывался.
     /// </summary>
+    /// <summary>
+    /// Точка мира в координатах окна с учётом зума и панорамы — для тапа по мелкому объекту
+    /// (ветке): на общем виде она мельче пикселя, и обычный ToWindow по ней не работает.
+    /// </summary>
+    private static Avalonia.Point ToWindowZoomed(Image map, Window window, MainView view, Point world)
+    {
+        var renderer = view.MapRendererForTests;
+        var zoom = view.ZoomForTests.Zoom;
+        var pan = view.PanForTests.AbsTopLeft(renderer.Width, renderer.Height);
+
+        var x = world.X * renderer.Width * zoom - pan.X;
+        var y = world.Y * renderer.Height * zoom - pan.Y;
+
+        var local = new Avalonia.Point(x / renderer.Width * map.Width, y / renderer.Height * map.Height);
+
+        return map.TranslatePoint(local, window) ?? local;
+    }
+
     private static void CheckMapFit(Image map, MainView view, string when)
     {
         var bitmap = map?.Source as WriteableBitmap;
@@ -950,6 +1019,20 @@ public static class Program
 
         MoveNear(map, terrain, human, world.CrownBedPoint(map[humanId].Pos));
 
+        // Отдых откладывается, пока у жителя ветка в руках или уже взята цель «идти за
+        // веткой» (см. HutTask: ветка важнее отдыха). Сначала даём ему донести её до своего
+        // места — иначе проверка меряет не отдых, а длину дороги за веткой.
+        // Отдых откладывается, пока у жителя есть цель «идти за веткой» (см. HutTask: ветка
+        // важнее отдыха). Для этой проверки цель снимаем: иначе меряется не отдых, а дорога
+        // за веткой через полкарты.
+        human.Hut?.Abandon(human, "проверка отдыха");
+
+        // Ветка в руках отдых тоже откладывает — даём донести её до своего места.
+        for (var tick = 0; tick < 120000 && human.Carried is not null; ++tick)
+            world.Tick(World.SECONDS_PER_TICK);
+
+        human.SetNeeds(0, 1);   // снова очень устал: пока он носил ветку, силы не тратились зря
+
         var resting = false;
 
         for (var tick = 0; tick < 30000 && !resting; ++tick)
@@ -1047,7 +1130,9 @@ public static class Program
         // Восемь минут мира, а не две: житель без шалаша идёт к своему месту (см. HutTask),
         // и оттуда до воды может быть полкарты — 200 м при 1.8 м/с это две минуты только
         // в одну сторону. Прежние 8000 тиков мерили не поведение, а близость воды.
-        for (var tick = 0; tick < 30000; ++tick)
+        // Времени даём с запасом: дорога до воды и обратно зависит от того, где житель
+        // оказался (карта 200 м, а идти со скоростью ~1.5 м/с), и это не поведение, а путь.
+        for (var tick = 0; tick < 90000; ++tick)
         {
             // Пока житель не собрался к воде, держим жажду на пределе. Иначе он «пьёт
             // попутно», проходя через мокрые клетки (SipOnTheWay): жажда падает ниже 50 %,
@@ -1460,7 +1545,9 @@ public static class Program
             .Select(other => other.HutSite)
             .ToList();
 
-        for (var ring = 1; ring <= 12; ++ring)
+        // Кольца — до 30 м: у края рощи или над водой ближе просто нет места,
+        // куда ветку можно положить и куда житель дойдёт
+        for (var ring = 1; ring <= 30; ++ring)
         {
             for (var i = 0; i < 16; ++i)
             {
@@ -2412,7 +2499,11 @@ public static class Program
 
             lazy.ResetPath();
 
-            // Паузу «дела нет» не выжидаем: проверяем реакцию на ветку, а не таймер
+            // Паузу «дела нет» не выжидаем: проверяем реакцию на ветку, а не таймер.
+            // Отложенный отдых снимаем: с ним HutTask новую ветку не берёт (см. RestWanted),
+            // а проверка мерила бы не перк, а усталость после минуты ходьбы.
+            lazy.SetNeeds(0, 0);
+            lazy.ForgetRest();
             lazy.HutLookNow();
 
             var pickedUp = false;

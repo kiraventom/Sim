@@ -10,6 +10,20 @@ public static class Fonts
     public static SKFont Info { get; } = new SKFont(SKTypeface.CreateDefault());
 }
 
+/// <summary>
+/// Как объект показан на карте: обычный, выбранный тапом или связанный с выбранным.
+///
+/// Связанные нужны, чтобы не искать глазами: тапнул по жителю — видно его шалаш и его ветки,
+/// тапнул по ветке — видно дерево, с которого она свалилась. Цвет подсказки — жёлтый,
+/// а не «на тон светлее», как у выбранного: иначе два вида подсветки не различить.
+/// </summary>
+public enum Highlight
+{
+    None,
+    Selected,
+    Related,
+}
+
 public static class Brushes
 {
     private static readonly Dictionary<SKColor, SKPaint> _cache = [];
@@ -85,23 +99,61 @@ public static class Brushes
     public static SKPaint SelectedWater { get; } = ApplySelection(Water);
 
     /// <summary>
+    /// Цвет, в который уходят связанные объекты: тёплый жёлтый. Он есть на любой траве,
+    /// в воде и в кроне — «вот это имеет отношение к выбранному» видно с одного взгляда.
+    /// </summary>
+    private static readonly SKColor RelatedTint = new(0xFF, 0xC8, 0x3C);
+
+    /// <summary>Сколько жёлтого подмешать: половина — предмет ещё узнаётся, но уже жёлтый.</summary>
+    private const float RELATED_MIX = 0.55f;
+
+    // --- связанные объекты: та же фигура, но в жёлтом -------------------------------------
+
+    public static SKPaint RelatedPath { get; } = ApplyRelated(Path);
+    public static SKPaint RelatedHuman { get; } = ApplyRelated(Human);
+    public static SKPaint RelatedObstacle { get; } = ApplyRelated(Obstacle);
+    public static SKPaint RelatedBuilding { get; } = ApplyRelated(Building);
+    public static SKPaint RelatedBuildingWall { get; } = ApplyRelated(BuildingWall);
+    public static SKPaint RelatedRockShadow { get; } = ApplyRelated(RockShadow);
+    public static SKPaint RelatedRock { get; } = ApplyRelated(Rock);
+    public static SKPaint RelatedForest { get; } = ApplyRelated(Forest);
+    public static SKPaint RelatedForestEdge { get; } = ApplyRelated(ForestEdge);
+    public static SKPaint RelatedTrunk { get; } = ApplyRelated(Trunk);
+    public static SKPaint RelatedHut { get; } = ApplyRelated(Hut);
+    public static SKPaint RelatedBranch { get; } = ApplyRelated(Branch);
+    public static SKPaint RelatedWater { get; } = ApplyRelated(Water);
+
+    /// <summary>Тот же цвет, смешанный с жёлтым; прозрачность исходная (маршруты полупрозрачные).</summary>
+    private static SKColor RelatedColor(SKColor color) => new(
+        (byte)Math.Round(color.Red * (1 - RELATED_MIX) + RelatedTint.Red * RELATED_MIX),
+        (byte)Math.Round(color.Green * (1 - RELATED_MIX) + RelatedTint.Green * RELATED_MIX),
+        (byte)Math.Round(color.Blue * (1 - RELATED_MIX) + RelatedTint.Blue * RELATED_MIX),
+        color.Alpha);
+
+    /// <summary>
     /// Цвет препятствия по типу: вода (озеро и река) синяя, крона зелёная, ствол тёмно-зелёный,
     /// камень серый.
     /// </summary>
-    public static SKPaint ObstaclePaint(ObstacleKind kind, bool selected) => (kind, selected) switch
+    public static SKPaint ObstaclePaint(ObstacleKind kind, Highlight highlight) => (kind, highlight) switch
     {
-        (ObstacleKind.Rock, false) => Rock,
-        (ObstacleKind.Rock, true) => SelectedRock,
-        (ObstacleKind.Forest, false) => Forest,
-        (ObstacleKind.Forest, true) => SelectedForest,
-        (ObstacleKind.Trunk, false) => Trunk,
-        (ObstacleKind.Trunk, true) => SelectedTrunk,
-        (ObstacleKind.Lake, false) => Water,
-        (ObstacleKind.Lake, true) => SelectedWater,
-        (ObstacleKind.River, false) => Water,
-        (ObstacleKind.River, true) => SelectedWater,
-        (_, false) => Obstacle,
-        _ => SelectedObstacle,
+        (ObstacleKind.Rock, Highlight.None) => Rock,
+        (ObstacleKind.Rock, Highlight.Selected) => SelectedRock,
+        (ObstacleKind.Rock, _) => RelatedRock,
+        (ObstacleKind.Forest, Highlight.None) => Forest,
+        (ObstacleKind.Forest, Highlight.Selected) => SelectedForest,
+        (ObstacleKind.Forest, _) => RelatedForest,
+        (ObstacleKind.Trunk, Highlight.None) => Trunk,
+        (ObstacleKind.Trunk, Highlight.Selected) => SelectedTrunk,
+        (ObstacleKind.Trunk, _) => RelatedTrunk,
+        (ObstacleKind.Lake, Highlight.None) => Water,
+        (ObstacleKind.Lake, Highlight.Selected) => SelectedWater,
+        (ObstacleKind.Lake, _) => RelatedWater,
+        (ObstacleKind.River, Highlight.None) => Water,
+        (ObstacleKind.River, Highlight.Selected) => SelectedWater,
+        (ObstacleKind.River, _) => RelatedWater,
+        (_, Highlight.None) => Obstacle,
+        (_, Highlight.Selected) => SelectedObstacle,
+        _ => RelatedObstacle,
     };
 
     public static SKPaint ChangeColor(SKPaint paint, SKColor color)
@@ -122,6 +174,17 @@ public static class Brushes
         clone.Color.ToHsl(out var h, out var s, out var l);
         l = Math.Min(100f, l + 15);
         clone.Color = SKColor.FromHsl(h, s, l);
+        return clone;
+    }
+
+    /// <summary>
+    /// Связанный объект: та же фигура, но в жёлтом. Не «светлее»: выбранный объект уже светлее
+    /// себя, и две подсветки одного тона путались бы.
+    /// </summary>
+    private static SKPaint ApplyRelated(SKPaint brush)
+    {
+        var clone = brush.Clone();
+        clone.Color = RelatedColor(brush.Color);
         return clone;
     }
 }

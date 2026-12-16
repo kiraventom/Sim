@@ -1,4 +1,4 @@
-using Microsoft.Extensions.DependencyInjection;
+﻿using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Sim.Geometry;
@@ -238,7 +238,7 @@ internal static class Bench
                     (float)(obstacle.Rect.Right * scaleX),
                     (float)(obstacle.Rect.Bottom * scaleY));
 
-                canvas.DrawRect(rect, Sim.View.Brushes.ObstaclePaint(obstacle.Kind, false));
+                canvas.DrawRect(rect, Sim.View.Brushes.ObstaclePaint(obstacle.Kind, Sim.View.Highlight.None));
             }
 
             canvas.Flush();

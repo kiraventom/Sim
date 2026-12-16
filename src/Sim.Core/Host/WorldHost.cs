@@ -117,7 +117,13 @@ internal class WorldHost(
     private double _lastPumpSeconds;
 
     private bool _isPaused = false;
-    private int _selectedIndex = -1;
+
+    /// <summary>
+    /// Выбранный объект по id. Именно id, а не номер в списке: ветки не стоят на карте
+    /// и в список выбора не входят (<see cref="IdContainer.NewTransientId"/>), но тапом
+    /// их выбирают — и панель должна показать, откуда ветка и чья она.
+    /// </summary>
+    private int _selectedId = -1;
 
     /// <summary>Показ поменялся — надо пересобрать снапшот даже на паузе.</summary>
     private volatile bool _viewDirty;
@@ -157,7 +163,7 @@ internal class WorldHost(
 
     public SizeI WorldSize => new SizeI(settings.MapWidth, settings.MapHeight);
 
-    public int SelectedObjectId => _selectedIndex >= 0 && _selectedIndex < idContainer.Ids.Count ? idContainer.Ids[_selectedIndex] : -1;
+    public int SelectedObjectId => _selectedId;
 
     public long SnapshotVersion => cache.Version;
 
@@ -203,55 +209,71 @@ internal class WorldHost(
         }
     }
 
-    public void SelectNextObject()
-    {
-        if (idContainer.Ids.Count == 0)
-            return;
+    public void SelectNextObject() => StepSelection(+1);
 
-        _selectedIndex = _selectedIndex == idContainer.Ids.Count - 1 ? 0 : _selectedIndex + 1;
-        entityBuilder.SelectedObjectId = SelectedObjectId;
-    }
-
-    public void SelectPrevObject()
-    {
-        if (idContainer.Ids.Count == 0)
-            return;
-
-        _selectedIndex = _selectedIndex <= 0 ? idContainer.Ids.Count - 1 : _selectedIndex - 1;
-        entityBuilder.SelectedObjectId = SelectedObjectId;
-    }
+    public void SelectPrevObject() => StepSelection(-1);
 
     /// <summary>
-    /// Выбор по id — то, что нужно тапу по карте: раньше единственным способом было
-    /// прокручивать «следующий/предыдущий» до нужного id.
+    /// Шаг по списку выбора (клавиши N/Shift+N на десктопе). Если выбран объект не из списка
+    /// (ветка, которую выбрали тапом), шаг начинается с начала или с конца.
     /// </summary>
-    public bool SelectObject(int id)
+    private void StepSelection(int delta)
     {
         var ids = idContainer.Ids;
+
+        if (ids.Count == 0)
+            return;
+
         var index = -1;
 
         for (int i = 0; i < ids.Count; ++i)
         {
-            if (ids[i] != id)
+            if (ids[i] != _selectedId)
                 continue;
 
             index = i;
             break;
         }
 
-        _selectedIndex = index;
-        entityBuilder.SelectedObjectId = SelectedObjectId;
+        index = index < 0
+            ? (delta > 0 ? 0 : ids.Count - 1)
+            : (index + delta + ids.Count) % ids.Count;
 
-        return index >= 0;
+        SetSelection(ids[index]);
     }
 
-    public void UnselectObject()
+    private void SetSelection(int id)
     {
-        _selectedIndex = -1;
-        entityBuilder.SelectedObjectId = -1;
+        _selectedId = id;
+        entityBuilder.SelectedObjectId = id;
+
+        // Подсветка связанных объектов едет в снапшоте: на паузе тиков нет, и без этого
+        // она появилась бы только со следующего тика (см. ExecuteAsync)
+        _viewDirty = true;
     }
 
-    public string GetInfo(int id) => infoBuilder.Build(world.Objects.GetValueOrDefault(id));
+    /// <summary>
+    /// Выбор по id — то, что нужно тапу по карте: раньше единственным способом было
+    /// прокручивать «следующий/предыдущий» до нужного id.
+    ///
+    /// Ветки живут вне карты (см. <see cref="Sim.Model.Objects.Branch"/>), поэтому проверяются
+    /// отдельно: без этого тап по ветке снимал бы выбор, а панель показывала «NULL».
+    /// </summary>
+    public bool SelectObject(int id)
+    {
+        if (id < 0 || !world.Objects.ContainsKey(id) && world.FindBranch(id) is null)
+        {
+            SetSelection(-1);
+            return false;
+        }
+
+        SetSelection(id);
+        return true;
+    }
+
+    public void UnselectObject() => SetSelection(-1);
+
+    public string GetInfo(int id) => infoBuilder.Build(id);
 
     public string GetWorldInfo()
     {

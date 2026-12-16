@@ -1,4 +1,4 @@
-using Avalonia;
+﻿using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -72,6 +72,16 @@ public partial class MainView : UserControl
 
     /// <summary>Сколько пикселей сдвига считаем драгом, а не тапом.</summary>
     private const double DragThresholdPixels = 10;
+
+    /// <summary>
+    /// Во сколько пикселей ветка должна быть на экране, чтобы её ловить тапом.
+    ///
+    /// Ветка — самый мелкий предмет мира (0.6 м), и на общем виде карты она мельче пикселя:
+    /// без этого порога тап у подошвы дерева всегда попадал бы в ветку, а не в само дерево.
+    /// При зуме, где ветку видно, она выбирается раньше дерева — иначе до неё было бы
+    /// не добраться вовсе: она лежит внутри прямоугольника кроны.
+    /// </summary>
+    private const double BranchPickPixels = 8;
 
     private WorldSettings _settings = NormalSettings;
 
@@ -592,6 +602,16 @@ public partial class MainView : UserControl
         if (NearestUnderTap(tap, tolerance,
                 _snapshot.Buildings.Select(b => (b.ObjectId, b.Rect, SpritePainter.UpFactor(
                     b.Type == BuildingType.Hut ? SpriteKind.Hut : SpriteKind.House))),
+                scaleX, scaleY, zoom, pan, out id))
+            return true;
+
+        // Ветки: только лежащие (несущую ветку ищут через её жителя — он крупнее и на карте
+        // виден) и только когда они достаточно крупны на экране, иначе они перехватывали бы
+        // тапы по деревьям.
+        if (NearestUnderTap(tap, tolerance,
+                _snapshot.Branches
+                    .Where(b => !b.Carried && b.Rect.Width * scaleX * zoom >= BranchPickPixels)
+                    .Select(b => (b.ObjectId, b.Rect, SpritePainter.UpFactor(SpriteKind.Branch))),
                 scaleX, scaleY, zoom, pan, out id))
             return true;
 

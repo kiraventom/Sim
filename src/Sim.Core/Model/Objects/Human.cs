@@ -481,6 +481,12 @@ internal class HutTask(World world, Map map) : HumanTask(world, map)
     private const double RETRY_SECONDS = 60;
 
     /// <summary>
+    /// Как часто оглядываться по пути к дереву, в секундах мира. Каждый тик — это лишний
+    /// обход всех веток мира на каждого идущего, а ветка за две секунды никуда не денется.
+    /// </summary>
+    private const double LOOK_AROUND_SECONDS = 2;
+
+    /// <summary>
     /// Насколько далеко от себя житель ищет свободную площадку под шалаш: дальше — уже
     /// не «место рядом», и материал придётся таскать через полкарты.
     /// </summary>
@@ -514,6 +520,9 @@ internal class HutTask(World world, Map map) : HumanTask(world, map)
 
     /// <summary>Что делать нечего — когда подождать и поискать снова.</summary>
     private double _retry;
+
+    /// <summary>Когда в следующий раз оглядываться по пути к дереву (см. <see cref="BranchOnTheWay"/>).</summary>
+    private double _lookAround;
 
     /// <summary>
     /// Куда не ходить: за веткой или к дереву, до которых маршрут не построился.
@@ -616,6 +625,8 @@ internal class HutTask(World world, Map map) : HumanTask(world, map)
 
             if (!target.IsFree)
             {
+                // ветку всё же подобрал кто-то другой: заявку не держим
+                target.ReleaseClaim(human.Id);
                 _branch = null;
                 return false;
             }
@@ -634,6 +645,10 @@ internal class HutTask(World world, Map map) : HumanTask(world, map)
         //    (час вместо двух недель) и выматывает: час — и житель выдохся.
         if (_tree is ForestObstacle tree)
         {
+            // по дороге к дереву оглядываемся: рядом лежит готовая ветка — трясти незачем
+            if (BranchOnTheWay(human, pos, seconds))
+                return false;
+
             if (!Near(pos, _treePoint, SHAKE_METERS))
             {
                 _stage = HutStage.ToTree;
@@ -694,6 +709,50 @@ internal class HutTask(World world, Map map) : HumanTask(world, map)
     }
 
     /// <summary>
+    /// Собрался трясти дерево, а на земле лежит готовая ветка? Тогда дерево бросаем и берём
+    /// ветку — даже если идти за ней далеко.
+    ///
+    /// Считаем честно: одна ветка с дерева — это час тряски (<see cref="Needs.WORK_FULL_SECONDS"/>),
+    /// а дойти за лежащей — минуты даже через полкарты. Иначе выходило так: обычные жители
+    /// весь день трясут деревья, а ленивые (которые деревья не трясут вовсе) собирают то, что
+    /// уже валяется, и обгоняют всех со своими шалашами. «Подобрать лежащее» — обычная работа
+    /// с растительным мусором, и она всегда дешевле тряски, пока есть что подбирать.
+    ///
+    /// Дерево при этом освобождается (<see cref="ForestObstacle.Release"/>): созревание его
+    /// ветки не пропадает — оно копится в самом дереве, — а заявка не должна держать ствол
+    /// до конца <c>RESERVE_SECONDS</c>.
+    /// </summary>
+    private bool BranchOnTheWay(Human human, Point pos, double seconds)
+    {
+        if (_tree is not ForestObstacle tree)
+            return false;
+
+        _lookAround -= seconds;
+
+        if (_lookAround > 0)
+            return false;
+
+        _lookAround = LOOK_AROUND_SECONDS;
+
+        if (!World.NearestBranch(pos, _avoid, human.Id, out var branch))
+            return false;
+
+        _why = $"бросил дерево {tree.Id}: лежит ветка {branch.Id}";
+
+        // заявка: пока идёт, ветку не заберёт сосед, который оказался ближе (см. Branch.ClaimedBy)
+        branch.Claim(human.Id);
+
+        tree.Release(human.Id);
+
+        _tree = null;
+        _treePoint = Point.INVALID;
+        _branch = branch;
+        _stage = HutStage.ToBranch;
+
+        return true;
+    }
+
+    /// <summary>
     /// Задача не вышла с этой целью: маршрут не построился или дерево занял сосед.
     /// Цель меняем, но дело не бросаем.
     /// </summary>
@@ -703,6 +762,9 @@ internal class HutTask(World world, Map map) : HumanTask(world, map)
         {
             _avoid.Add(branch.Id);
             _why = $"ветка {branch.Id}: {why}";
+
+            // до неё не дойти — заявку снимаем, иначе ветка осталась бы «занятой» навсегда
+            branch.ReleaseClaim(human.Id);
         }
         else if (_tree is ForestObstacle tree)
         {
@@ -755,6 +817,9 @@ internal class HutTask(World world, Map map) : HumanTask(world, map)
         {
             _branch = branch;
             _stage = HutStage.ToBranch;
+
+            // заявка: пока идёт, ветку не заберёт сосед, который оказался ближе
+            branch.Claim(human.Id);
             return;
         }
 
@@ -1127,6 +1192,12 @@ internal class Human : Movable
 
     /// <summary>Тестовый крючок: задача-шалаш ищет занятие сразу, не выжидая паузу (см. <see cref="HutTask.LookNow"/>).</summary>
     internal void HutLookNow() => Hut?.LookNow();
+
+    /// <summary>
+    /// Тестовый крючок: снять отложенный отдых. Он ждёт, пока житель доведёт ветку
+    /// (<see cref="RestWanted"/>), а проверке нужно состояние «дел нет, можно идти за веткой».
+    /// </summary>
+    internal void ForgetRest() => _restPending = false;
 
     /// <summary>Фиксированная часть усталости: отдыхом не снимается, только сном.</summary>
     public double FatigueFixed => Vitals.FatigueFixed;

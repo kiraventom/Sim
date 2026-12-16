@@ -10,6 +10,7 @@ public class EntitySnapshot
     private readonly List<BuildingEntity> _buildings = new();
     private readonly List<BranchEntity> _branches = new();
     private readonly List<int> _shakenTrees = new();
+    private readonly HashSet<int> _related = [];
 
     public IReadOnlyList<ObstacleEntity> Obstacles => _obstacles;
     public IReadOnlyList<PathPartEntity> PathParts => _pathParts;
@@ -18,6 +19,16 @@ public class EntitySnapshot
 
     /// <summary>Ветки: лежат на земле или едут в руках. Их место меняется каждый тик.</summary>
     public IReadOnlyList<BranchEntity> Branches => _branches;
+
+    /// <summary>
+    /// Объекты, связанные с выбранным (житель — его шалаш и ветки, ветка — её дерево и хозяин,
+    /// дерево — его ветки). Рендер подсвечивает их другим цветом: по ним видно, чьё это и откуда.
+    /// Множество, а не список: рендер спрашивает «связан ли» для каждого объекта кадра.
+    /// </summary>
+    public IReadOnlySet<int> RelatedIds => _related;
+
+    /// <summary>То же множество, но для сборки снапшота (см. <see cref="EntityBuilder"/>).</summary>
+    internal HashSet<int> RelatedBuffer => _related;
 
     /// <summary>
     /// Деревья, которые прямо сейчас трясут (по id препятствия): рендер по ним качает
@@ -64,6 +75,7 @@ public class EntitySnapshot
         _buildings.Clear();
         _branches.Clear();
         _shakenTrees.Clear();
+        _related.Clear();
     }
 
     internal void CloneFrom(EntitySnapshot source)
@@ -76,6 +88,9 @@ public class EntitySnapshot
         _buildings.AddRange(source.Buildings);
         _branches.AddRange(source.Branches);
         _shakenTrees.AddRange(source.ShakenTrees);
+
+        foreach (var related in source.RelatedIds)
+            _related.Add(related);
 
         Daylight = source.Daylight;
         WorldHours = source.WorldHours;
